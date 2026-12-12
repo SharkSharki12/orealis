@@ -137,6 +137,7 @@ function renderAll() { renderPage(currentPage); renderHome(); Timeline.draw(); r
 function updateWarBadge() { const n = list(W.wars).filter(w => w.status === 'active').length; const b = $('#warCount'); b.textContent = n; b.classList.toggle('hidden', !n); }
 
 function bindUI() {
+  $('#resyncBtn').onclick = () => resyncMap();
   $('#onlineChip').onclick = (e) => { e.stopPropagation(); const p = $('#onlinePop'); p.classList.toggle('hidden'); renderOnline(); };
   document.addEventListener('click', (e) => { const p = $('#onlinePop'); if (p && !p.contains(e.target)) p.classList.add('hidden'); });
   $$('#nav button').forEach(b => b.onclick = () => go(b.dataset.page));
@@ -210,8 +211,9 @@ function openSetup() {
 async function seedPolitical() {
   if (!window.orealis) return toast("Disponible dans l'application", 'bad');
   const items = await window.orealis.initialPolitical();
-  const keep = new Set(items.map(i => i.key));
-  for (const k of MapView.chunksOf('political').keys()) if (!keep.has(k)) items.push({ key: k, data: null });
+  const keep = new Set(items.map(i => i.key)), extra = new Set(MapView.chunksOf('political').keys());
+  try { for (const k of Object.keys(await Net.fetchChunks('political'))) extra.add(k); } catch (e) { console.error(e); }
+  for (const k of extra) if (!keep.has(k)) items.push({ key: k, data: null });
   const m = modal(`<h2>Carte politique de 1880</h2><div class="sub">Envoi des frontières sur le serveur…</div><div class="meter"><i id="seedBar" style="width:0%"></i></div><p class="muted small" id="seedTxt"></p>`);
   let done = 0; MapView.dropPending('political');
   const write = async (it) => { for (let t = 0; t < 4; t++) { try { await Net.writeChunk('political', it.key, it.data); return; } catch (e) { await new Promise(r => setTimeout(r, 800 * (t + 1))); } } throw new Error('Envoi impossible du bloc ' + it.key); };
@@ -221,7 +223,8 @@ async function seedPolitical() {
     const bar = $('#seedBar', m); if (bar) bar.style.width = (done / items.length * 100) + '%';
     const tx = $('#seedTxt', m); if (tx) tx.textContent = `${done} / ${items.length} blocs`;
   }
-  for (const it of items) MapView.applyRemote('political', it.key, it.data);
+  await MapView.resetLayer('political');
+  for (const it of items) if (it.data) MapView.applyRemote('political', it.key, it.data, true);
   await Net.patch('meta', { seeded: true, seededV: 2 });
   Net.log('Carte politique initiale chargée');
   closeModal(); toast('Carte de 1880 chargée pour tout le monde ✔');
@@ -721,6 +724,16 @@ function nearestTerrain(hex) {
   return best;
 }
 // une route doit rester sur la terre ferme, et (pour un pays) sur son propre territoire
+// recharge toute la carte depuis le serveur (efface l'état local, utile si l'affichage a des blocs bizarres)
+async function resyncMap() {
+  toast('Rechargement de la carte depuis le serveur…');
+  for (const l of ['political', 'terrain', 'build']) {
+    const data = await Net.fetchChunks(l).catch(e => { fail(e); return null; }); if (!data) return;
+    await MapView.resetLayer(l);
+    for (const [k, d] of Object.entries(data)) if (d) MapView.applyRemote(l, k, d, true);
+  }
+  toast('Carte rechargée ✔');
+}
 function roadPointErr(p) {
   if (typeof Vec !== 'undefined' && Vec.ready && !Vec.isLand(p.x, p.y)) return 'Impossible de construire une route sur l\'eau.';
   if (!isAdmin()) { const mc = myCountry(); const c = countryByColor(MapView.politicalAt(p.x, p.y)); if (!mc || !c || c.id !== mc.id) return 'Tu ne peux construire que sur ton propre territoire.'; }

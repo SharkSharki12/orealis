@@ -80,6 +80,7 @@ const fs = require('fs');
   await p.click('#bfBack'); await p.click('[data-page=map]');
   await p.evaluate(() => { const q = { x: xOfLon(6.8, 'eur'), y: yOfLat(48.8, 'eur') }; MapView.centerOn(q.x, q.y, 0.12); }); await shot('17-carte-apres-bataille', 3500);
   await p.click('[data-page=wars]'); await shot('18-guerres', 800);
+  await p.click('[data-page=map]'); await p.evaluate(() => MapView.centerOn(20000, 8000, 0.02)); await p.evaluate(() => resyncMap()); await shot('18b-apres-resync', 6000);
   // joueur France : pas de peinture, outils retirés, routes seulement chez lui
   await p.evaluate(async () => { await Net.logout(); });
   await p.waitForTimeout(800);

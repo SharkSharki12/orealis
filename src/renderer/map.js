@@ -414,7 +414,8 @@ const MapView = (() => {
   const OCEANS = [['OCÉAN ATLANTIQUE', -38, 28], ['OCÉAN PACIFIQUE', -140, 10], ['OCÉAN PACIFIQUE', 165, 15], ['OCÉAN INDIEN', 78, -12], ['MER MÉDITERRANÉE', 17, 35.2], ['OCÉAN ARCTIQUE', 40, 76], ['MER DU NORD', 3.5, 56], ['MER NOIRE', 34, 43.2], ['MER DE CHINE', 115, 14], ['OCÉAN AUSTRAL', 60, -52], ['MER BALTIQUE', 19.5, 57], ['GOLFE DU MEXIQUE', -90, 25], ['MER CASPIENNE', 51, 42], ['MER ROUGE', 38.5, 20.5], ['MER DU JAPON', 135, 40], ['MER DES CARAÏBES', -75, 15]];
   function darken(hex, k) { const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16); return `rgb(${r * k | 0},${g * k | 0},${b * k | 0})`; }
   function drawLabels() {
-    ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.save(); { const p0 = toScreen(0, 0); ctx.beginPath(); ctx.rect(p0.x, p0.y, WORLD_W * view.s, WORLD_H * view.s); ctx.clip(); }
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (const [name, lon, lat] of OCEANS) {
       const side = lon < -25 ? 'am' : 'eur'; const p = toScreen(xOfLon(lon, side), yOfLat(lat, side));
       const fs = Math.max(9, Math.min(22, 900 * view.s)); if (view.s > 0.35 || p.x < -300 || p.x > W + 300 || p.y < -50 || p.y > H + 50) continue;
@@ -530,6 +531,7 @@ const MapView = (() => {
     ctx.imageSmoothingEnabled = true;
     if (show.rivers && typeof Vec !== 'undefined' && Vec.ready) {
       ctx.save(); ctx.setTransform(dpr * view.s, 0, 0, dpr * view.s, -view.x * view.s * dpr, -view.y * view.s * dpr);
+      ctx.beginPath(); ctx.rect(0, 0, WORLD_W, WORLD_H); ctx.clip();
       Vec.drawRivers(ctx, view.x, view.y, view.x + W / view.s, view.y + H / view.s, view.s, mapStyle === 'terrain' ? '#5f9dd3' : '#8cc3ec');
       ctx.restore();
     }
@@ -695,13 +697,13 @@ const MapView = (() => {
         if (c && c.broken) continue;
         if (c && c.canvas) { if (isEmpty(c)) { if (c.fresh || !loaded[layer]) continue; removeChunk(layer, c); } else data = c.canvas.toDataURL('image/png'); }
         else if (c) data = c.blob;
-        try { await cb.upload(layer, key, data); } catch (e) { console.error(e); dirtySave.add(k); }
+        try { await cb.upload(layer, key, data); if (c) { c.fresh = false; c.localT = 0; } } catch (e) { console.error(e); dirtySave.add(k); }
       }
       cb.synced(dirtySave.size);
     });
   }
   // un bloc modifié par un autre joueur arrive
-  function applyRemote(layer, key, url) {
+  function applyRemote(layer, key, url, force) {
     if (!layers[layer]) return;
     let im = null, dec = Promise.resolve();
     if (url) { im = new Image(); im.src = url; dec = im.decode().catch(() => { im = null; }); }
@@ -715,7 +717,7 @@ const MapView = (() => {
         c = { key, cx, cy, layer, canvas: null, ctx: null, blob: url, thumb, tctx: thumb.getContext('2d'), last: 0 };
         layers[layer].chunks.set(key, c);
       }
-      if (c.canvas && c.fresh && (dirtySave.has(layer + '|' + key) || c.pinned || c.localT)) {
+      if (!force && c.canvas && c.fresh && (dirtySave.has(layer + '|' + key) || c.pinned || c.localT)) {
         // notre trait a été posé sur un bloc pas encore reçu : on glisse le bloc du serveur dessous
         c.ctx.save(); c.ctx.globalCompositeOperation = 'destination-over'; c.ctx.drawImage(im, 0, 0); c.ctx.restore();
         c.fresh = false; c.broken = false; dirtySave.add(layer + '|' + key); scheduleSync();
@@ -804,6 +806,16 @@ const MapView = (() => {
     setLoaded(l) { loaded[l] = true; },
     isLoaded: (l) => !!loaded[l],
     politicalAt(x, y) { return readPixel('political', x, y); },
+    // oublie tout l'état local d'un calque (avant un rechargement complet depuis le serveur)
+    resetLayer(layer) {
+      return queue(async () => {
+        for (const k of [...dirtySave]) if (k.startsWith(layer + '|')) dirtySave.delete(k);
+        for (const c of [...layers[layer].chunks.values()]) removeChunk(layer, c);
+        layers[layer].ovCtx.clearRect(0, 0, layers[layer].ov.width, layers[layer].ov.height);
+        undoStack = undoStack.filter(e => e.layer !== layer); redoStack = redoStack.filter(e => e.layer !== layer);
+        needs = true; mm.drawnOnce = false;
+      });
+    },
     dropPending(layer) { for (const k of [...dirtySave]) if (k.startsWith(layer + '|')) dirtySave.delete(k); },
     setPolAlpha(v) { polAlpha = v; needs = true; },
     on(name, fn) { cb[name] = fn; },
