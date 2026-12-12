@@ -157,13 +157,20 @@ const Net = (() => {
     F.onChildRemoved(r, s => onChunk(layer, s.key, null));
   }
 
+  // ---------- données de carte façon OpenStreetMap (beaucoup d'éléments → écoute élément par élément) ----------
+  function watchChildren(path, onSet, onDel) {
+    const r = R(path);
+    F.onChildAdded(r, s => onSet(s.key, s.val())); F.onChildChanged(r, s => onSet(s.key, s.val()));
+    F.onChildRemoved(r, s => onDel(s.key));
+  }
+
   // ---------- bataille (temps réel) ----------
   function battleRefs(id) { return { state: R('battleState/' + id), orders: R('battleOrders/' + id), battle: R('battles/' + id) }; }
 
   return {
     F, db, R, auth, on, W, startWorld, stopWorld, gameNow, setClock, now,
     login, logout, bootstrapAdmin, createAccount, changeMyPassword,
-    put, patch, del, add, newKey, multi, log, writeChunk, watchChunks, fetchChunks, battleRefs,
+    put, patch, del, add, newKey, multi, log, writeChunk, watchChunks, fetchChunks, watchChildren, battleRefs,
     get me() { return me; }, get connected() { return connected; }, slug
   };
 })();

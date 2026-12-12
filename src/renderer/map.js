@@ -11,14 +11,15 @@ const MapView = (() => {
 
   let cv, ctx, mm, mmCtx, W = 0, H = 0, dpr = 1;
   const view = { x: 0, y: 0, s: 0.03 };
-  let minS = 0.01;
+  let minS = 0.01; const MAX_S = 450;   // 1 unité ≈ 1 km : jusqu'à ~2 m par pixel pour dessiner les rues et les bâtiments
   const show = { terrain: true, political: true, build: true, timezones: false, markers: true, grid: false, roads: true, labels: true, borders: true, rivers: true };
   let tool = 'pan', activeLayer = 'political', brush = 40, opacity = 1, soft = false, color = '#c0392b';
   let perms = { view: true, paint: false, layers: [], lockColor: null };
   let undoStack = [], redoStack = [], stroke = null, linePrev = null;
   const dirtySave = new Set(), thumbQueue = new Set();
-  let needs = true, mouse = { sx: -1, sy: -1, wx: 0, wy: 0, in: false }, panning = null, spaceDown = false, frame = 0;
-  let base = null, baseThumb = null, mapStyle = 'light'; const baseCache = new Map();
+  function dirty() { needs = true; ovlDirty = true; }
+  let needs = true, ovlDirty = true, mouse = { sx: -1, sy: -1, wx: 0, wy: 0, in: false }, panning = null, spaceDown = false, frame = 0;
+  let base = null, baseThumb = null, mapStyle = 'osm'; const baseCache = new Map();
   const cb = { info: () => {}, marker: () => {}, text: () => {}, pick: () => {}, hover: () => {}, markers: () => [], time: () => EPOCH_1880, countryColor: () => '#fff', changed: () => {}, upload: async () => {}, synced: () => {}, countries: () => [], roads: () => [], roadDone: () => {}, roadInfo: () => {}, canRoad: () => false, roadCheck: () => null, roadErr: () => {} };
 
   // ---------- blocs (avec mise en veille mémoire : seuls ~300 blocs restent décompressés) ----------
@@ -41,7 +42,7 @@ const MapView = (() => {
         decActive--; if (decWait.length) decWait.shift()();
         res(im);
       };
-      if (decActive < 12) run(); else decWait.push(run);
+      if (decActive < 24) run(); else decWait.push(run);
     });
   }
   function loadImg(url) {
@@ -71,8 +72,8 @@ const MapView = (() => {
       const src = c.blob;
       c.loading = loadImg(src).then((im) => {
         if (!c.canvas) { makeCanvas(c); if (im) c.ctx.drawImage(im, 0, 0); else c.broken = true; }
-        if (c.blob === src) c.blob = null; else if (c.blob) { const nb = c.blob; c.blob = null; loadImg(nb).then((im2) => { if (im2 && c.canvas) { c.ctx.clearRect(0, 0, CH, CH); c.ctx.drawImage(im2, 0, 0); c.broken = false; refreshThumb(c.layer, c); needs = true; } }).catch(() => {}); }
-        c.loading = null; needs = true; return c;
+        if (c.blob === src) c.blob = null; else if (c.blob) { const nb = c.blob; c.blob = null; loadImg(nb).then((im2) => { if (im2 && c.canvas) { c.ctx.clearRect(0, 0, CH, CH); c.ctx.drawImage(im2, 0, 0); c.broken = false; refreshThumb(c.layer, c); dirty(); } }).catch(() => {}); }
+        c.loading = null; dirty(); return c;
       });
     }
     return c.loading;
@@ -164,7 +165,7 @@ const MapView = (() => {
       thumbQueue.add(s.layer + '|' + key);
       dirtySave.add(s.layer + '|' + key); c.localT = Date.now();
     }
-    needs = true;
+    dirty();
   }
   function extendStroke(p) { const s = stroke; if (s) { s.lastP = p; queue(() => extendStrokeAsync(s, p)); } }
   function endStroke() {
@@ -187,7 +188,7 @@ const MapView = (() => {
       else { const c = await getLive(layer, cx, cy, true); c.ctx.putImageData(data, 0, 0); refreshThumb(layer, c); }
       dirtySave.add(layer + '|' + key);
     }
-    needs = true; cb.changed(); scheduleSync();
+    dirty(); cb.changed(); scheduleSync();
   }
   function undo() { queue(async () => { const e = undoStack.pop(); if (!e) return; if (!e.after) { e.after = await snapOf(e.layer, e.before.keys()); const add = e.after.size * CHB; undoBytes += add; e.bytes += add; } await applySnap(e.layer, e.before); redoStack.push(e); }); }
   function redo() { queue(async () => { const e = redoStack.pop(); if (!e) return; await applySnap(e.layer, e.after); undoStack.push(e); }); }
@@ -219,14 +220,14 @@ const MapView = (() => {
         if (live > MAX_LIVE + 60) await evict();
       }
       if (before.size) pushUndo({ layer, before, after: null });
-      needs = true; cb.changed(); scheduleSync(); if (layer === 'political') scheduleLabels(); evict();
+      dirty(); cb.changed(); scheduleSync(); if (layer === 'political') scheduleLabels(); evict();
     });
   }
-  let poly = null, polyHandler = null, pickHandler = null;
+  let poly = null, polyHandler = null, pickHandler = null, editHook = null;
   function finishPoly() {
-    if (polyHandler) { const p = poly; poly = null; needs = true; if (p && p.length >= 3) polyHandler(p); return; }
+    if (polyHandler) { const p = poly; poly = null; dirty(); if (p && p.length >= 3) polyHandler(p); return; }
     if (poly && poly.length >= 3) fillPolygon(activeLayer, poly, perms.lockColor && activeLayer === 'political' ? perms.lockColor : color, false, opacity);
-    poly = null; needs = true;
+    poly = null; dirty();
   }
 
   function readPixel(layer, x, y) {
@@ -243,14 +244,14 @@ const MapView = (() => {
   const toScreen = (wx, wy) => ({ x: (wx - view.x) * view.s, y: (wy - view.y) * view.s });
   function zoomAt(sx, sy, f) {
     const w = toWorld(sx, sy);
-    view.s = Math.max(minS, Math.min(24, view.s * f));
+    view.s = Math.max(minS, Math.min(MAX_S, view.s * f));
     view.x = w.x - sx / view.s; view.y = w.y - sy / view.s;
     clampView(); needs = true;
   }
   // zoom animé (comme une carte en ligne) et glisse après un déplacement
   let zoomAnim = null, glide = null;
   function smoothZoom(sx, sy, f) {
-    const target = Math.max(minS, Math.min(24, (zoomAnim ? zoomAnim.target : view.s) * f));
+    const target = Math.max(minS, Math.min(MAX_S, (zoomAnim ? zoomAnim.target : view.s) * f));
     zoomAnim = { sx, sy, target }; needs = true;
   }
   function animate() {
@@ -277,13 +278,13 @@ const MapView = (() => {
     minS = view.s * 0.5;
     view.x = -(left + (usable - WORLD_W * view.s) / 2) / view.s;
     view.y = -((H - WORLD_H * view.s) / 2) / view.s;
-    needs = true;
+    dirty();
   }
 
   // ---------- rendu ----------
   function drawBase(sx, sy, sw, sh) {
     // fond provisoire gris (en attendant la vraie carte 45000×18000)
-    ctx.fillStyle = mapStyle === 'terrain' ? '#86b9e0' : '#aad4f4'; ctx.fillRect(sx, sy, sw, sh);
+    ctx.fillStyle = mapStyle === 'terrain' ? '#86b9e0' : '#aad3df'; ctx.fillRect(sx, sy, sw, sh);
     if (!base) return;
     // niveau inférieur déjà chargé dessous pour éviter les trous pendant le chargement
     drawBaseLevel(Math.max(0, Math.min(base.maxZoom, base.maxZoom + Math.ceil(Math.log2(view.s)) - 2)), true);
@@ -303,13 +304,14 @@ const MapView = (() => {
     }
   }
   let buf = null, bctx = null, polAlpha = 1;
-  function drawLayer(name) {
+  function drawLayer(name, wantBorders) {
     const L = layers[name];
-    const alpha = name === 'political' ? polAlpha : 1;
+    if (!L.chunks.size) return;
+    const alpha = name === 'political' ? polA() : 1;
     // on dessine d'abord dans un tampon opaque puis on compose → pas de jointures visibles entre blocs
     if (!buf || buf.width !== cv.width || buf.height !== cv.height) { buf = document.createElement('canvas'); buf.width = cv.width; buf.height = cv.height; bctx = buf.getContext('2d'); }
     bctx.setTransform(1, 0, 0, 1, 0, 0); bctx.clearRect(0, 0, buf.width, buf.height);
-    bctx.setTransform(dpr, 0, 0, dpr, 0, 0); bctx.imageSmoothingEnabled = view.s < 2;
+    bctx.setTransform(dpr, 0, 0, dpr, 0, 0); bctx.imageSmoothingEnabled = true;
     if (view.s < 0.055) {
       const p = toScreen(0, 0); bctx.drawImage(L.ov, p.x, p.y, L.ov.width * OVF * view.s, L.ov.height * OVF * view.s);
     } else {
@@ -325,10 +327,11 @@ const MapView = (() => {
       }
     }
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = alpha; ctx.drawImage(buf, 0, 0); ctx.restore();
-    if (name === 'political' && show.borders) drawBorders();
+    if (name === 'political' && wantBorders) computeBorders();
   }
-  let eb = null, ebx = null, fb = null, fbx = null;
-  function drawBorders() {
+  let eb = null, ebx = null, fb = null, fbx = null, bordersReady = false;
+  // frontières : détection des changements de couleur sur la carte des pays (fait seulement à l'arrêt, puis réutilisé)
+  function computeBorders() {
     if (!eb || eb.width !== buf.width || eb.height !== buf.height) {
       eb = document.createElement('canvas'); eb.width = buf.width; eb.height = buf.height; ebx = eb.getContext('2d');
       fb = document.createElement('canvas'); fb.width = buf.width; fb.height = buf.height; fbx = fb.getContext('2d');
@@ -339,8 +342,14 @@ const MapView = (() => {
       g.globalCompositeOperation = 'difference'; g.drawImage(buf, dx, dy);
     }
     ebx.globalCompositeOperation = 'lighter'; ebx.drawImage(fb, 0, 0);
+    bordersReady = true;
+  }
+  function drawBorders() {
+    if (!bordersReady) return;
+    const osm = mapStyle !== 'terrain', d = Math.max(1, Math.round(dpr));
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.filter = 'url(#edgeF)'; ctx.globalAlpha = mapStyle === 'terrain' ? .9 : .75; ctx.drawImage(eb, 0, 0);
+    if (osm && view.s > 0.04) { ctx.filter = 'url(#edgeHalo) blur(' + Math.min(6, 1.5 + view.s * 2) * dpr + 'px)'; ctx.globalAlpha = .55; ctx.drawImage(eb, 0, 0); }
+    ctx.filter = osm ? 'url(#edgeOSM)' : 'url(#edgeF)'; ctx.globalAlpha = osm ? .85 : .9; ctx.drawImage(eb, 0, 0);
     if (view.s > 0.08) ctx.drawImage(eb, -d * .5, -d * .5);
     ctx.restore();
   }
@@ -411,7 +420,7 @@ const MapView = (() => {
   function computeLabels() {
     const L = layers.political, w = L.ov.width, h = L.ov.height;
     const data = L.ovCtx.getImageData(0, 0, w, h).data;
-    const list = cb.countries(); if (!list.length) { countryLabels = []; needs = true; return; }
+    const list = cb.countries(); if (!list.length) { countryLabels = []; dirty(); return; }
     const rgb = list.map(c => [parseInt(c.color.slice(1, 3), 16), parseInt(c.color.slice(3, 5), 16), parseInt(c.color.slice(5, 7), 16)]);
     const cache = new Map(), acc = list.map(() => ({ n: 0, sx: 0, sy: 0, x0: 1e9, x1: -1, y0: 1e9, y1: -1 }));
     for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
@@ -431,7 +440,7 @@ const MapView = (() => {
       const bw = (a.x1 - a.x0 + 1) * OVF, area = a.n * 4 * OVF * OVF;
       countryLabels.push({ name: c.name, color: c.color, x: cx * OVF, y: cy * OVF, size: Math.max(140, Math.min(1500, Math.sqrt(area) / Math.max(4, c.name.length) * 1.6)), bw });
     });
-    needs = true;
+    dirty();
   }
   const OCEANS = [['OCÉAN ATLANTIQUE', -38, 28], ['OCÉAN PACIFIQUE', -140, 10], ['OCÉAN PACIFIQUE', 165, 15], ['OCÉAN INDIEN', 78, -12], ['MER MÉDITERRANÉE', 17, 35.2], ['OCÉAN ARCTIQUE', 40, 76], ['MER DU NORD', 3.5, 56], ['MER NOIRE', 34, 43.2], ['MER DE CHINE', 115, 14], ['OCÉAN AUSTRAL', 60, -52], ['MER BALTIQUE', 19.5, 57], ['GOLFE DU MEXIQUE', -90, 25], ['MER CASPIENNE', 51, 42], ['MER ROUGE', 38.5, 20.5], ['MER DU JAPON', 135, 40], ['MER DES CARAÏBES', -75, 15]];
   function darken(hex, k) { const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16); return `rgb(${r * k | 0},${g * k | 0},${b * k | 0})`; }
@@ -501,7 +510,7 @@ const MapView = (() => {
     ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.restore();
   }
   let roadDraft = null, roadOpts = { type: 'route', curve: true }, selRoad = null;
-  function finishRoad() { const d = roadDraft; roadDraft = null; needs = true; if (d && d.length >= 2) cb.roadDone(d, { ...roadOpts }); }
+  function finishRoad() { const d = roadDraft; roadDraft = null; dirty(); if (d && d.length >= 2) cb.roadDone(d, { ...roadOpts }); }
   function hitRoad(sx, sy) {
     let best = null, bd = 9;
     for (const r of cb.roads()) {
@@ -545,41 +554,77 @@ const MapView = (() => {
     }
     ctx.restore();
   }
+  // Rendu en deux étages :
+  //  • « raster » à chaque image (fond, pays) : rapide ;
+  //  • « dessus » (frontières, rivières, rues, bâtiments, noms…) : calculé seulement quand la vue est à l'arrêt,
+  //    puis simplement étiré/déplacé pendant les glissements et zooms → plus de lag.
+  let ovl = null, octx = null, ovlView = null, ovlKey = '', lastVk = '', lastMove = 0, ovlTimer = null, lastOvl = 0;
+  // teinte des pays : pleine de loin, de plus en plus légère quand on zoome (on voit la carte détaillée, comme OSM)
+  function polA() { const z = view.s; const k = z < .3 ? 1 : z < 3 ? 1 - .6 * (z - .3) / 2.7 : Math.max(.22, .4 - (z - 3) / 150); return polAlpha * k; }
+  function drawDeepLand() {
+    // très grand zoom : côtes nettes en vectoriel et couleurs à plat (comme OpenStreetMap)
+    if (mapStyle === 'terrain' || view.s < 2.5 || typeof Vec === 'undefined' || !Vec.ready) return;
+    const a = Math.min(1, (view.s - 2.5) / 12);
+    ctx.save(); ctx.globalAlpha = a; ctx.setTransform(dpr * view.s, 0, 0, dpr * view.s, -view.x * view.s * dpr, -view.y * view.s * dpr);
+    const x1 = view.x + W / view.s, y1 = view.y + H / view.s;
+    ctx.fillStyle = '#aad3df'; ctx.fillRect(Math.max(0, view.x), Math.max(0, view.y), Math.min(WORLD_W, x1) - Math.max(0, view.x), Math.min(WORLD_H, y1) - Math.max(0, view.y));
+    Vec.drawLand(ctx, view.x, view.y, x1, y1, '#f2efe9', '#aad3df');
+    ctx.restore();
+  }
+  function renderOverlay() {
+    if (!ovl || ovl.width !== cv.width || ovl.height !== cv.height) { ovl = document.createElement('canvas'); ovl.width = cv.width; ovl.height = cv.height; octx = ovl.getContext('2d'); }
+    const main = ctx; ctx = octx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, ovl.width, ovl.height); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const p = toScreen(0, 0), sw = WORLD_W * view.s, sh = WORLD_H * view.s;
+    try {
+      if (show.political && show.borders) drawBorders();
+      ctx.save(); ctx.setTransform(dpr * view.s, 0, 0, dpr * view.s, -view.x * view.s * dpr, -view.y * view.s * dpr);
+      ctx.beginPath(); ctx.rect(0, 0, WORLD_W, WORLD_H); ctx.clip();
+      const bx = [view.x, view.y, view.x + W / view.s, view.y + H / view.s];
+      if (show.rivers && typeof Vec !== 'undefined' && Vec.ready) Vec.drawRivers(ctx, bx[0], bx[1], bx[2], bx[3], view.s, mapStyle === 'terrain' ? '#5f9dd3' : '#9cc9dc');
+      if (show.roads && typeof OSM !== 'undefined') OSM.draw(ctx, bx, view.s, mapStyle);
+      ctx.restore();
+      if (show.roads) drawRoads();
+      if (show.grid) drawGrid(p.x, p.y, sw, sh);
+      if (show.timezones) drawTimezones(p.x, p.y, sw, sh);
+      if (show.roads && typeof OSM !== 'undefined') OSM.drawLabels(ctx, view, W, H);
+      if (show.labels) drawLabels();
+      if (show.markers) drawMarkers();
+    } finally { ctx = main; }
+    ovlView = { x: view.x, y: view.y, s: view.s }; ovlDirty = false; lastOvl = performance.now();
+  }
   function render() {
     if (!cv.width || !cv.height) return;
     frame++;
+    const now = performance.now(), vk = view.x.toFixed(3) + ',' + view.y.toFixed(3) + ',' + view.s.toFixed(5);
+    if (vk !== lastVk) { lastVk = vk; lastMove = now; }
+    const moving = now - lastMove < 140 || !!zoomAnim || !!glide || !!panning;
+    const redoOvl = !moving && (ovlKey !== vk || (ovlDirty && now - lastOvl > 180));
+    if ((moving || ovlDirty || ovlKey !== vk) && !redoOvl) { clearTimeout(ovlTimer); ovlTimer = setTimeout(() => { needs = true; }, moving ? 160 : 200); }
     for (const k of thumbQueue) { const [l, key] = k.split('|'); const c = layers[l].chunks.get(key); if (c) refreshThumb(l, c); }
     thumbQueue.clear();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#04070f'; ctx.fillRect(0, 0, W, H);
     const p = toScreen(0, 0), sw = WORLD_W * view.s, sh = WORLD_H * view.s;
-    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 40; ctx.fillStyle = '#000'; ctx.fillRect(p.x, p.y, sw, sh); ctx.restore();
-    ctx.imageSmoothingEnabled = view.s < 2;
-    drawBase(p.x, p.y, sw, sh);
-    for (const n of ORDER) if (show[n]) drawLayer(n);
+    if (view.s < 1) { ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 40; ctx.fillStyle = '#000'; ctx.fillRect(p.x, p.y, sw, sh); ctx.restore(); }
     ctx.imageSmoothingEnabled = true;
-    if (show.rivers && typeof Vec !== 'undefined' && Vec.ready) {
-      ctx.save(); ctx.setTransform(dpr * view.s, 0, 0, dpr * view.s, -view.x * view.s * dpr, -view.y * view.s * dpr);
-      ctx.beginPath(); ctx.rect(0, 0, WORLD_W, WORLD_H); ctx.clip();
-      Vec.drawRivers(ctx, view.x, view.y, view.x + W / view.s, view.y + H / view.s, view.s, mapStyle === 'terrain' ? '#5f9dd3' : '#8cc3ec');
+    drawBase(p.x, p.y, sw, sh);
+    drawDeepLand();
+    for (const n of ORDER) if (show[n]) drawLayer(n, redoOvl && n === 'political' && show.borders);
+    // étage du dessus
+    if (redoOvl) { renderOverlay(); ovlKey = vk; }
+    if (ovl && ovlView) {
+      ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (ovlKey === vk) ctx.drawImage(ovl, 0, 0);
+      else { const k = view.s / ovlView.s; ctx.drawImage(ovl, (ovlView.x - view.x) * view.s * dpr, (ovlView.y - view.y) * view.s * dpr, ovl.width * k, ovl.height * k); }
       ctx.restore();
     }
-    if (show.roads) drawRoads();
-    if (show.grid) drawGrid(p.x, p.y, sw, sh);
-    if (show.timezones) drawTimezones(p.x, p.y, sw, sh);
-    if (show.labels) drawLabels();
-    if (show.markers) drawMarkers();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.strokeStyle = 'rgba(232,190,98,.35)'; ctx.lineWidth = 1; ctx.strokeRect(p.x - .5, p.y - .5, sw + 1, sh + 1);
     if (roadDraft && roadDraft.length) {
       const pts = mouse.in ? roadDraft.concat([[mouse.wx, mouse.wy]]) : roadDraft;
-      const st = ROAD_STYLES[roadOpts.type]; const w = Math.max(st.min + .6, Math.min(st.max, st.w * view.s));
-      ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.globalAlpha = .85;
-      if (st.casing) { ctx.strokeStyle = st.casing; ctx.lineWidth = w + 2; tracePath2(ctx, pts, roadOpts.curve); ctx.stroke(); }
-      ctx.strokeStyle = st.fill; ctx.lineWidth = w; tracePath2(ctx, pts, roadOpts.curve); ctx.stroke();
-      ctx.globalAlpha = 1; for (const q of roadDraft) { const a = toScreen(q[0], q[1]); ctx.fillStyle = '#fff'; ctx.strokeStyle = '#333'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(a.x, a.y, 4, 0, 7); ctx.fill(); ctx.stroke(); }
-      ctx.restore();
+      ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; tracePath2(ctx, pts, roadOpts.curve); ctx.stroke(); ctx.restore();
     }
-    ctx.strokeStyle = 'rgba(232,190,98,.35)'; ctx.lineWidth = 1; ctx.strokeRect(p.x - .5, p.y - .5, sw + 1, sh + 1);
-    // aperçu de ligne
     if (linePrev) {
       const a = toScreen(linePrev.a.x, linePrev.a.y), b = toScreen(linePrev.b.x, linePrev.b.y);
       ctx.strokeStyle = tool === 'eraser' ? 'rgba(255,255,255,.6)' : color; ctx.globalAlpha = .7; ctx.lineCap = 'round';
@@ -593,25 +638,31 @@ const MapView = (() => {
       for (const q of poly) { const a = toScreen(q.x, q.y); ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(a.x, a.y, 3.5, 0, 7); ctx.fill(); }
       ctx.restore();
     }
-    // curseur de pinceau
-    if (mouse.in && ['brush', 'eraser', 'line'].includes(tool) && !panning) {
+    if (editHook && editHook.draw) { ctx.save(); editHook.draw(ctx, { toScreen, toWorld, view, W, H, mouse }); ctx.restore(); }
+    if (mouse.in && ['brush', 'eraser', 'line'].includes(tool) && !panning && !editHook) {
       const r = Math.max(2, brush / 2 * view.s);
       ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(mouse.sx, mouse.sy, r, 0, 7); ctx.stroke();
       ctx.strokeStyle = tool === 'eraser' ? '#fff' : '#f6dc9c'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(mouse.sx, mouse.sy, r, 0, 7); ctx.stroke();
     }
-    if (frame % 4 === 0 || !mm.drawnOnce) drawMinimap();
+    drawMinimap();
   }
+  let mmBg = null, mmBgT = 0;
   function drawMinimap() {
-    mm.drawnOnce = true;
-    const w = mm.width, h = mm.height;
-    mmCtx.clearRect(0, 0, w, h);
-    mmCtx.fillStyle = '#aad4f4'; mmCtx.fillRect(0, 0, w, h); if (baseThumb) mmCtx.drawImage(baseThumb, 0, 0, w, h);
-    for (const n of ORDER) if (show[n]) { mmCtx.globalAlpha = n === 'political' ? polAlpha : 1; mmCtx.drawImage(layers[n].ov, 0, 0, w, h); }
-    mmCtx.globalAlpha = 1;
+    const w = mm.width, h = mm.height; if (!w) return;
+    const now = performance.now();
+    if (!mmBg || mmBg.width !== w || !mm.drawnOnce || (ovlDirty && now - mmBgT > 1500)) {
+      mm.drawnOnce = true; mmBgT = now;
+      if (!mmBg || mmBg.width !== w) { mmBg = document.createElement('canvas'); mmBg.width = w; mmBg.height = h; }
+      const g = mmBg.getContext('2d'); g.clearRect(0, 0, w, h);
+      g.fillStyle = '#aad3df'; g.fillRect(0, 0, w, h); if (baseThumb) g.drawImage(baseThumb, 0, 0, w, h);
+      for (const n of ORDER) if (show[n] && layers[n].chunks.size) { g.globalAlpha = n === 'political' ? polAlpha : 1; g.drawImage(layers[n].ov, 0, 0, w, h); }
+      g.globalAlpha = 1;
+    }
+    mmCtx.clearRect(0, 0, w, h); mmCtx.drawImage(mmBg, 0, 0);
     const k = w / WORLD_W;
     mmCtx.strokeStyle = '#f6dc9c'; mmCtx.lineWidth = 1.5; mmCtx.fillStyle = 'rgba(246,220,156,.12)';
-    mmCtx.fillRect(view.x * k, view.y * k, W / view.s * k, H / view.s * k);
-    mmCtx.strokeRect(view.x * k, view.y * k, W / view.s * k, H / view.s * k);
+    const rw = Math.max(3, W / view.s * k), rh = Math.max(3, H / view.s * k);
+    mmCtx.fillRect(view.x * k, view.y * k, rw, rh); mmCtx.strokeRect(view.x * k, view.y * k, rw, rh);
   }
   function loop() { animate(); if (needs) { needs = false; render(); } requestAnimationFrame(loop); }
 
@@ -621,6 +672,7 @@ const MapView = (() => {
   function onDown(e) {
     cv.setPointerCapture(e.pointerId);
     const w = toWorld(e.offsetX, e.offsetY);
+    if (editHook && e.button === 0 && !spaceDown && editHook.down(e, w) !== false) { needs = true; return; }
     if (pickHandler && e.button === 0) { const fn = pickHandler; fn({ x: w.x, y: w.y, political: readPixel('political', w.x, w.y) }); return; }
     if (e.button === 1 || e.button === 2 || tool === 'pan' || spaceDown) { glide = null; zoomAnim = null; panning = { sx: e.offsetX, sy: e.offsetY, vx: view.x, vy: view.y, lx: e.offsetX, ly: e.offsetY, t: performance.now(), mvx: 0, mvy: 0 }; cv.style.cursor = 'grabbing'; return; }
     if (w.x < 0 || w.y < 0 || w.x > WORLD_W || w.y > WORLD_H) return;
@@ -630,7 +682,7 @@ const MapView = (() => {
       if (e.detail >= 2 && roadDraft.length >= 2) return finishRoad();
       const prev = roadDraft[roadDraft.length - 1], err = cb.roadCheck(prev ? { x: prev[0], y: prev[1] } : null, w);
       if (err) { cb.roadErr(err, w); return; }
-      roadDraft.push([Math.round(w.x), Math.round(w.y)]); needs = true; return;
+      roadDraft.push([Math.round(w.x), Math.round(w.y)]); dirty(); return;
     }
     if (tool === 'brush' || tool === 'eraser') {
       if (!canPaintLayer()) return cb.denied && cb.denied();
@@ -644,7 +696,7 @@ const MapView = (() => {
       if (!poly) poly = [];
       if (poly.length >= 3) { const f = toScreen(poly[0].x, poly[0].y); if (Math.hypot(f.x - e.offsetX, f.y - e.offsetY) < 12) return finishPoly(); }
       if (e.detail >= 2 && poly.length >= 3) return finishPoly();
-      poly.push(w); needs = true;
+      poly.push(w); dirty();
     } else if (tool === 'marker' || tool === 'text') {
       const hit = hitMarker(e.offsetX, e.offsetY);
       if (hit) cb.marker(w, hit); else (tool === 'marker' ? cb.marker : cb.text)(w, null);
@@ -653,7 +705,7 @@ const MapView = (() => {
     } else if (tool === 'info') {
       const hit = hitMarker(e.offsetX, e.offsetY);
       const road = hit ? null : hitRoad(e.offsetX, e.offsetY);
-      selRoad = road; needs = true;
+      selRoad = road; dirty();
       if (road) return cb.roadInfo(road);
       cb.info({ x: w.x, y: w.y, political: readPixel('political', w.x, w.y), terrain: readPixel('terrain', w.x, w.y), marker: hit });
     }
@@ -662,6 +714,7 @@ const MapView = (() => {
     mouse.sx = e.offsetX; mouse.sy = e.offsetY; mouse.in = true;
     const w = toWorld(e.offsetX, e.offsetY); mouse.wx = w.x; mouse.wy = w.y;
     cb.hover(w, view.s);
+    if (editHook && !panning && editHook.move(e, w)) { needs = true; return; }
     if (panning) {
       view.x = panning.vx - (e.offsetX - panning.sx) / view.s; view.y = panning.vy - (e.offsetY - panning.sy) / view.s; clampView();
       const t = performance.now(), dt = Math.max(1, t - panning.t); panning.mvx = (e.offsetX - panning.lx) / dt * 16; panning.mvy = (e.offsetY - panning.ly) / dt * 16; panning.lx = e.offsetX; panning.ly = e.offsetY; panning.t = t;
@@ -676,7 +729,8 @@ const MapView = (() => {
     }
     needs = true;
   }
-  function onUp() {
+  function onUp(e) {
+    if (editHook && !panning && e && editHook.up && editHook.up(e, toWorld(e.offsetX, e.offsetY))) { needs = true; return; }
     if (panning) { if (performance.now() - panning.t < 80 && Math.hypot(panning.mvx, panning.mvy) > 2) glide = { vx: panning.mvx, vy: panning.mvy }; panning = null; updateCursor(); }
     if (stroke) endStroke();
     if (linePrev) {
@@ -697,6 +751,7 @@ const MapView = (() => {
     return best && best.m;
   }
   function updateCursor() {
+    if (editHook) { cv.style.cursor = spaceDown ? 'grab' : (editHook.cursor ? editHook.cursor() : 'default'); return; }
     cv.style.cursor = tool === 'pan' || spaceDown ? 'grab' : ['brush', 'eraser', 'line'].includes(tool) ? 'none' : tool === 'picker' ? 'copy' : tool === 'text' ? 'text' : 'crosshair';
     if (tool === 'poly' || tool === 'road' || pickHandler) cv.style.cursor = 'crosshair';
   }
@@ -705,7 +760,7 @@ const MapView = (() => {
     const r = cv.getBoundingClientRect(); const first = !W;
     W = r.width; H = r.height; cv.width = W * dpr; cv.height = H * dpr;
     if (first && W) fit();
-    needs = true;
+    dirty();
   }
 
   // ---------- sauvegarde ----------
@@ -738,7 +793,7 @@ const MapView = (() => {
     if (url) dec = loadImg(url).then(x => { im = x; });
     dec.then(() => queue(async () => {
       const [cx, cy] = key.split('_').map(Number);
-      if (!url) { const c = layers[layer].chunks.get(key); if (c) removeChunk(layer, c); needs = true; return; }
+      if (!url) { const c = layers[layer].chunks.get(key); if (c) removeChunk(layer, c); dirty(); return; }
       let c = layers[layer].chunks.get(key);
       if (!im) {
         // image illisible pour l'instant : on garde quand même la donnée, elle sera relue au zoom
@@ -757,23 +812,23 @@ const MapView = (() => {
         // notre trait a été posé sur un bloc pas encore reçu : on glisse le bloc du serveur dessous
         c.ctx.save(); c.ctx.globalCompositeOperation = 'destination-over'; c.ctx.drawImage(im, 0, 0); c.ctx.restore();
         c.fresh = false; c.broken = false; dirtySave.add(layer + '|' + key); scheduleSync();
-        refreshThumb(layer, c); needs = true; remoteCount++; return;
+        refreshThumb(layer, c); dirty(); remoteCount++; return;
       }
       c.fresh = false; c.broken = false;
       if (c.canvas) { c.ctx.clearRect(0, 0, CH, CH); c.ctx.drawImage(im, 0, 0); } else c.blob = url;
       c.tctx.clearRect(0, 0, TS, TS); c.tctx.drawImage(im, 0, 0, TS, TS);
       const o = CH / OVF; layers[layer].ovCtx.clearRect(cx * o, cy * o, o, o); layers[layer].ovCtx.drawImage(im, cx * o, cy * o, o, o);
-      needs = true; remoteCount++; if (layer === 'political') scheduleLabels();
+      dirty(); remoteCount++; if (layer === 'political') scheduleLabels();
     }));
   }
   let remoteCount = 0;
-  async function loadBase() { if (window.orealis && window.orealis.mapInfo) base = await window.orealis.mapInfo(); if (base) { const im = new Image(); im.src = `${base.root}/${mapStyle}/0/0/0.${base.ext || 'png'}`; im.onload = () => { baseThumb = im; needs = true; mm.drawnOnce = false; }; } needs = true; }
+  async function loadBase() { if (window.orealis && window.orealis.mapInfo) base = await window.orealis.mapInfo(); if (base) { const im = new Image(); im.src = `${base.root}/${mapStyle}/0/0/0.${base.ext || 'png'}`; im.onload = () => { baseThumb = im; dirty(); mm.drawnOnce = false; }; } dirty(); }
   // rendu d'une région (pour le champ de bataille)
   async function renderRegion(g, x, y, w, h, cw, ch, opts = {}) {
     const s = cw / w, st = opts.style || mapStyle;
     g.imageSmoothingEnabled = !opts.nearest;
     if (!opts.noBase) {
-      g.fillStyle = st === 'terrain' ? '#86b9e0' : '#aad4f4'; g.fillRect(0, 0, cw, ch);
+      g.fillStyle = st === 'terrain' ? '#86b9e0' : '#aad3df'; g.fillRect(0, 0, cw, ch);
       if (base) {
         const z = Math.max(0, Math.min(base.maxZoom, base.maxZoom + Math.ceil(Math.log2(s))));
         const f = Math.pow(2, z - base.maxZoom), span = base.tileSize / f;
@@ -816,7 +871,7 @@ const MapView = (() => {
         gg.restore();
         refreshThumb('political', ch); dirtySave.add('political|' + k);
       }
-      needs = true; scheduleSync(); scheduleLabels();
+      dirty(); scheduleSync(); scheduleLabels();
     });
   }
   function basePixelIsWater(r, g, b) { return b > 200 && r < 90 && g > 120 && g < 210; }
@@ -829,7 +884,7 @@ const MapView = (() => {
       cv.addEventListener('pointerleave', () => { mouse.in = false; needs = true; });
       cv.addEventListener('contextmenu', e => e.preventDefault());
       cv.addEventListener('wheel', e => { e.preventDefault(); smoothZoom(e.offsetX, e.offsetY, Math.pow(1.0022, -e.deltaY)); }, { passive: false });
-      cv.addEventListener('dblclick', e => { if (tool === 'pan') smoothZoom(e.offsetX, e.offsetY, 2); });
+      cv.addEventListener('dblclick', e => { if (tool === 'pan' && !editHook) smoothZoom(e.offsetX, e.offsetY, 2); });
       const mmMove = e => { if (e.buttons !== 1) return; const k = WORLD_W / mm.clientWidth; const wx = e.offsetX * k, wy = e.offsetY * k; view.x = wx - W / view.s / 2; view.y = wy - H / view.s / 2; clampView(); needs = true; };
       mm.addEventListener('pointerdown', e => { mm.setPointerCapture(e.pointerId); mmMove(e); }); mm.addEventListener('pointermove', mmMove);
       window.addEventListener('resize', resize);
@@ -849,33 +904,38 @@ const MapView = (() => {
         for (const c of [...layers[layer].chunks.values()]) removeChunk(layer, c);
         layers[layer].ovCtx.clearRect(0, 0, layers[layer].ov.width, layers[layer].ov.height);
         undoStack = undoStack.filter(e => e.layer !== layer); redoStack = redoStack.filter(e => e.layer !== layer);
-        needs = true; mm.drawnOnce = false;
+        dirty(); mm.drawnOnce = false;
       });
     },
     dropPending(layer) { for (const k of [...dirtySave]) if (k.startsWith(layer + '|')) dirtySave.delete(k); },
-    setPolAlpha(v) { polAlpha = v; needs = true; },
+    setPolAlpha(v) { polAlpha = v; dirty(); },
     on(name, fn) { cb[name] = fn; },
-    setTool(t) { if (t !== 'poly') poly = null; tool = t; updateCursor(); needs = true; },
-    finishPoly, cancelPoly() { poly = null; needs = true; }, fillPolygon,
-    setPolyHandler(fn) { polyHandler = fn; poly = null; needs = true; },
+    setTool(t) { if (t !== 'poly') poly = null; tool = t; updateCursor(); dirty(); },
+    finishPoly, cancelPoly() { poly = null; dirty(); }, fillPolygon,
+    setPolyHandler(fn) { polyHandler = fn; poly = null; dirty(); },
     getTool: () => tool,
     setLayer(l) { activeLayer = l; },
     getLayer: () => activeLayer,
     setBrush(v) { brush = v; needs = true; }, setOpacity(v) { opacity = v; }, setSoft(v) { soft = v; },
     setColor(c) { color = c; }, getColor: () => color,
-    setShow(k, v) { show[k] = v; needs = true; }, getShow: () => ({ ...show }),
+    setShow(k, v) { show[k] = v; dirty(); }, getShow: () => ({ ...show }),
     setPerms(p) { perms = p; },
     zoomBy(f) { smoothZoom(W / 2, H / 2, f); },
-    setStyle(st) { mapStyle = st; mm.drawnOnce = false; if (base) { const im = new Image(); im.src = `${base.root}/${st}/0/0/0.${base.ext || 'png'}`; im.onload = () => { baseThumb = im; mm.drawnOnce = false; needs = true; }; } needs = true; },
+    setStyle(st) { mapStyle = st; mm.drawnOnce = false; if (base) { const im = new Image(); im.src = `${base.root}/${st}/0/0/0.${base.ext || 'png'}`; im.onload = () => { baseThumb = im; mm.drawnOnce = false; dirty(); }; } dirty(); },
     getStyle: () => mapStyle,
     setPickHandler(fn) { pickHandler = fn; updateCursor(); },
-    setRoadOpts(o) { Object.assign(roadOpts, o); needs = true; }, getRoadOpts: () => ({ ...roadOpts }),
-    finishRoad, cancelRoad() { roadDraft = null; needs = true; }, roadActive: () => !!roadDraft,
-    clearRoadSel() { selRoad = null; needs = true; },
+    setRoadOpts(o) { Object.assign(roadOpts, o); dirty(); }, getRoadOpts: () => ({ ...roadOpts }),
+    finishRoad, cancelRoad() { roadDraft = null; dirty(); }, roadActive: () => !!roadDraft,
+    clearRoadSel() { selRoad = null; dirty(); },
     scheduleLabels, baseInfo: () => base,
     overview(layer) { return layers[layer].ov; },
     centerOn(x, y, s) { if (s) view.s = s; view.x = x - W / 2 / view.s; view.y = y - H / 2 / view.s; clampView(); needs = true; },
-    refresh() { needs = true; },
+    refresh() { dirty(); },
+    setEditHook(h) { editHook = h; updateCursor(); dirty(); },
+    redraw() { needs = true; },
+    cursor() { updateCursor(); },
+    toWorld, toScreen,
+    get maxZoom() { return MAX_S; },
     hasUnsaved: () => dirtySave.size > 0,
     chunksOf(layer) { return layers[layer].chunks; },
     view,

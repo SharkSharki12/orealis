@@ -40,6 +40,15 @@
     "battles": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
     "battleState": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
     "battleOrders": { "$id": { ".read": "auth != null", ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
+    "osm": {
+      "f": {
+        ".read": true,
+        "$id": {
+          ".write": "auth != null && (root.child('users/' + auth.uid + '/role').val() == 'admin' || (root.child('users/' + auth.uid + '/countryId').val() != null && root.child('users/' + auth.uid + '/disabled').val() != true && (!data.exists() || data.child('cid').val() == root.child('users/' + auth.uid + '/countryId').val()) && (!newData.exists() || (newData.child('cid').val() == root.child('users/' + auth.uid + '/countryId').val() && (!newData.child('t/waterway').exists() || newData.child('t/waterway').val() == 'canal') && newData.child('t/natural').val() != 'water'))))"
+        }
+      },
+      "cs": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists() && !data.exists()" } }
+    },
     "config": {
       "discord": {
         ".read": "auth != null && root.child('users/' + auth.uid).exists()",

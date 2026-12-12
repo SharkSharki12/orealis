@@ -388,3 +388,45 @@ img.ic { width: 22px; height: 22px; object-fit: contain; vertical-align: middle;
 #dcTok, #dcGuild, .dc-map input, .dc-map select { padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line2); background: rgba(0,0,0,.28); outline: none; color: var(--text); }
 #dcTok:focus, #dcGuild:focus, .dc-map input:focus, .dc-map select:focus { border-color: var(--gold); }
 #dcGuild option, .dc-map select option { background: var(--panel-solid); }
+/* --- v2.5 : éditeur de carte façon OpenStreetMap --- */
+#editBtn { position: absolute; top: 74px; right: 92px; z-index: 6; padding: 10px 16px; border-radius: 12px; font: 700 13.5px Inter; color: #1a1205; background: linear-gradient(180deg, #f6dc9c, #e8be62); border: 1px solid #f6dc9c; box-shadow: 0 6px 18px rgba(0,0,0,.35); cursor: pointer; }
+#editBtn:hover { filter: brightness(1.06); }
+body.editing #editBtn { display: none; }
+#edBar { display: none; position: absolute; top: 16px; left: 50%; transform: translateX(-50%); z-index: 7; padding: 6px; border-radius: 14px; gap: 4px; align-items: center; }
+body.editing #edBar { display: flex; }
+#edBar button { display: inline-flex; align-items: center; gap: 6px; padding: 9px 13px; border-radius: 10px; font: 600 13px Inter; color: var(--text); background: transparent; border: 1px solid transparent; cursor: pointer; }
+#edBar button:hover:not(:disabled) { background: rgba(255,255,255,.07); }
+#edBar button.active { background: rgba(255,176,0,.18); border-color: rgba(255,176,0,.6); color: #ffd27a; }
+#edBar button:disabled { opacity: .35; cursor: default; }
+#edBar button.save { background: linear-gradient(180deg, #7cc47f, #4e9a52); color: #fff; }
+#edBar button.save:disabled { background: rgba(255,255,255,.06); color: var(--muted); }
+#edBar button.save b { background: rgba(0,0,0,.25); border-radius: 8px; padding: 0 6px; }
+#edBar .sep { width: 1px; height: 24px; background: var(--line2); margin: 0 4px; }
+#edPanel { display: none; position: absolute; left: 16px; top: 16px; bottom: 16px; width: 320px; z-index: 6; overflow: auto; padding: 14px; border-radius: 16px; }
+body.editing #edPanel { display: block; }
+body.editing #mapTools { display: none; }
+.ed-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.ed-head > b { font: 700 15px Cinzel, serif; color: #f6dc9c; }
+.ed-head .muted { display: block; }
+.ed-help p { font-size: 12.5px; color: #c4cde0; line-height: 1.55; margin: 0 0 8px; }
+.ed-help kbd { background: rgba(255,255,255,.1); border: 1px solid var(--line2); border-radius: 5px; padding: 0 5px; font: 600 11px Inter; }
+.ed-sub { font: 700 10.5px Inter; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 14px 0 8px; }
+.ed-hist { display: flex; flex-direction: column; gap: 8px; }
+.ed-cs { padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,.03); border: 1px solid var(--line2); font-size: 12.5px; }
+.ed-search { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line2); background: rgba(0,0,0,.28); color: var(--text); margin-bottom: 10px; outline: none; }
+.ed-search:focus { border-color: #ffb000; }
+.ed-presets { display: flex; flex-direction: column; gap: 3px; }
+.ed-cat { font: 700 10.5px Inter; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 10px 0 4px; }
+.ed-pre { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 9px; border: 1px solid transparent; background: rgba(255,255,255,.03); color: var(--text); font: 500 13px Inter; text-align: left; cursor: pointer; }
+.ed-pre:hover { border-color: rgba(255,176,0,.5); background: rgba(255,176,0,.08); }
+.ed-pre span { width: 22px; text-align: center; font-size: 16px; }
+.ed-pre-h { display: flex; align-items: center; gap: 10px; }
+.ed-pre-h > span { font-size: 26px; width: 40px; height: 40px; display: grid; place-items: center; background: rgba(255,176,0,.12); border-radius: 10px; }
+.ed-pre-h b { display: block; font-size: 15px; }
+.ed-ro { padding: 8px 10px; border-radius: 10px; background: rgba(224,96,90,.12); border: 1px solid rgba(224,96,90,.35); color: #f2b3ae; font-size: 12.5px; margin-bottom: 10px; }
+.ed-tags { display: flex; flex-direction: column; gap: 4px; }
+.ed-tag { display: grid; grid-template-columns: 1fr 1fr 28px; gap: 4px; }
+.ed-tag input { min-width: 0; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line2); background: rgba(0,0,0,.28); color: var(--text); font: 500 12px ui-monospace, Consolas, monospace; }
+.ed-tag button { border-radius: 7px; border: 1px solid var(--line2); background: rgba(255,255,255,.04); color: var(--muted); cursor: pointer; }
+.ed-info { margin-top: 12px; line-height: 1.6; }
+#edPanel .field input { width: 100%; }

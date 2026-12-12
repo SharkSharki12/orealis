@@ -105,7 +105,9 @@ const Vec = (() => {
       for (const [key, pa] of bucketPaths(b)) { if (Math.floor(key / 10) > maxLv) continue; let l = groups.get(key % 10); if (!l) groups.set(key % 10, l = []); l.push(pa); }
     }
     for (const [wc, list] of groups) {
-      const wu = WCLS[wc], px = Math.max(opts.min || .7, Math.min(wu * (opts.maxMul || 3), wu * s * (opts.mul || 1.25)));
+      const wu = WCLS[wc], acc = Math.pow(10, (wu - .3) / .42), meters = 4 * Math.pow(acc, .45);
+      const carto = Math.min(wu * (opts.maxMul || 3), wu * s * (opts.mul || 1.25)) / (s > 3 && !opts.boost ? Math.sqrt(s / 3) : 1);
+      const px = Math.max(opts.min || .7, carto, meters / 1000 * s);
       g.lineWidth = px / s;
       for (const pa of list) g.stroke(pa);
     }
@@ -131,6 +133,20 @@ const Vec = (() => {
     }
     return pa;
   }
+  // terres et lacs nets (très grand zoom) : chemins mis en cache par polygone
+  function pathOf(it) { if (!it.path) { it.path = new Path2D(); const p = it.p; it.path.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) it.path.lineTo(p[i], p[i + 1]); it.path.closePath(); } return it.path; }
+  function drawLand(g, x0, y0, x1, y1, land, water) {
+    if (!ready) return;
+    for (const pass of [0, 1]) {
+      g.fillStyle = pass ? water : land;
+      for (const b of lBuckets.values()) {
+        if (b.b[2] < x0 || b.b[0] > x1 || b.b[3] < y0 || b.b[1] > y1) continue;
+        for (const it of b.items) { if (it.k !== pass || it.b[2] < x0 || it.b[0] > x1 || it.b[3] < y0 || it.b[1] > y1 || it.drawn === drawId) continue; it.drawn = drawId; g.fill(pathOf(it)); }
+      }
+      drawId++;
+    }
+  }
+  let drawId = 1;
   let testCtx = null;
   // un point est-il sur la terre ferme (hors lacs) ?
   function isLand(x, y) {
@@ -141,12 +157,11 @@ const Vec = (() => {
       if (x < b.b[0] || x > b.b[2] || y < b.b[1] || y > b.b[3]) continue;
       for (const it of b.items) {
         if (x < it.b[0] || x > it.b[2] || y < it.b[1] || y > it.b[3]) continue;
-        if (!it.path) { it.path = new Path2D(); const p = it.p; it.path.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) it.path.lineTo(p[i], p[i + 1]); it.path.closePath(); }
-        if (testCtx.isPointInPath(it.path, x, y)) inside++;
+        if (testCtx.isPointInPath(pathOf(it), x, y)) inside++;
       }
     }
     return inside % 2 === 1;
   }
 
-  return { load, drawRivers, riversIn, landPath, isLand, get ready() { return ready; }, whenReady(f) { if (ready) f(); else onReady.push(f); } };
+  return { load, drawRivers, drawLand, riversIn, landPath, isLand, get ready() { return ready; }, whenReady(f) { if (ready) f(); else onReady.push(f); } };
 })();

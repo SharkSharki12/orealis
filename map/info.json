@@ -1,1 +1,1 @@
-{"maxZoom": 7, "tileSize": 512, "width": 40000, "height": 20000, "ext": "webp", "styles": ["light", "terrain"], "version": 2}
+{"maxZoom": 7, "tileSize": 512, "width": 40000, "height": 20000, "ext": "webp", "styles": ["osm", "terrain"], "version": 3}

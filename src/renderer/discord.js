@@ -45,7 +45,7 @@ const Discord = (() => {
   async function snapshot(x, y, w, h, W = 1200, mark) {
     const H = Math.round(W * h / w), cv = document.createElement('canvas'); cv.width = W; cv.height = H;
     const g = cv.getContext('2d'); const s = W / w;
-    await MapView.renderRegion(g, x, y, w, h, W, H, { style: 'light', polAlpha: .62 });
+    await MapView.renderRegion(g, x, y, w, h, W, H, { style: 'osm', polAlpha: .62 });
     g.save(); g.setTransform(s, 0, 0, s, -x * s, -y * s);
     if (typeof Vec !== 'undefined' && Vec.ready) Vec.drawRivers(g, x, y, x + w, y + h, s, '#8cc3ec', { boost: 2 });
     g.lineCap = 'round'; g.lineJoin = 'round';

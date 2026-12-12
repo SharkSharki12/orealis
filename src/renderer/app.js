@@ -32,11 +32,11 @@ let booted = false;
   HomeGlobe.init(); HomeGlobe.start();
   MapView.init($('#mapCanvas'), $('#minimap'));
   bindMap(); bindUI(); Timeline.init();
-  MapView.loadBase(); Vec.load().then(() => MapView.refresh());
+  MapView.loadBase(); Vec.load().then(() => MapView.refresh()); OSM.start(); Editor.bind();
   Net.startWorld();
   for (const l of ['terrain', 'political', 'build']) Net.watchChunks(l, (layer, key, d) => MapView.applyRemote(layer, key, d), () => MapView.setLoaded(l));
   Net.on('data', onData);
-  Net.on('auth', (u) => { me = u; applySession(); if (!booted) finishBoot(); renderAll(); if (isAdmin()) setTimeout(() => Discord.start(), 4000); else Discord.stop(); });
+  Net.on('auth', (u) => { me = u; applySession(); if (!booted) finishBoot(); renderAll(); if (isAdmin()) { setTimeout(() => Discord.start(), 4000); setTimeout(migrateRoads, 2500); } else Discord.stop(); });
   Net.on('me', (u) => { me = u; applySession(); });
   Net.on('connection', (c) => { $('#netBanner').classList.toggle('hidden', c || !booted); });
   setInterval(tick, 250);
@@ -57,7 +57,7 @@ let renderTimer = null;
 function onData(key) {
   if (key === 'meta' && W.meta === null && booted && !me) openSetup();
   if (key === 'meta' && W.meta && W.meta.seeded && W.meta.seededV !== 2 && isAdmin() && !onData.asked) { onData.asked = true; setTimeout(() => confirmBox('Une <b>nouvelle carte de 1880</b> (côtes réelles, frontières recalées) est disponible. La charger pour tout le monde ? Les frontières peintes depuis seront remplacées.', seedPolitical, false), 1500); }
-  if (key === 'roads') MapView.refresh();
+  if (key === 'roads') { MapView.refresh(); migrateRoads(); }
   if ((key === 'discord' || key === 'discordReq') && currentPage === 'admin' && adminTab === 'discord' && !(document.activeElement && document.activeElement.matches('input, textarea, select'))) renderAdmin();
   if (key === 'discord' && isAdmin() && W.discord && W.discord.guildId && Discord.status === 'off' && !onData.dcTried) { onData.dcTried = true; Discord.start(); }
   if (key === 'countries') { MapView.scheduleLabels(); MapGlobe.dirty(); HomeGlobe.dirty(); }
@@ -160,7 +160,8 @@ function bindUI() {
     if (e.ctrlKey && k === 'z') { e.preventDefault(); MapView.undo(); }
     else if (e.ctrlKey && (k === 'y' || (e.shiftKey && k === 'z'))) { e.preventDefault(); MapView.redo(); }
     else if (!e.ctrlKey) {
-      const map = { h: 'pan', i: 'info', b: 'brush', l: 'line', g: 'poly', r: 'road', e: 'eraser', v: 'marker', t: 'text', p: 'picker' };
+      if (Editor.active) return;
+      const map = { h: 'pan', i: 'info', b: 'brush', l: 'line', g: 'poly', e: 'eraser', v: 'marker', t: 'text', p: 'picker' };
       if (e.key === 'Enter') { if (MapView.roadActive()) MapView.finishRoad(); else MapView.finishPoly(); }
       if (map[k]) selectTool(map[k]);
       if (k === '+' || k === '=') MapView.zoomBy(1.4);
@@ -845,6 +846,20 @@ function nearestTerrain(hex) {
   for (const t of TERRAINS) { const b = rgbOf(t.color); const d = (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2; if (d < bd) { bd = d; best = t; } }
   return best;
 }
+// anciennes routes (outil Route) → éléments de la carte détaillée (une seule fois, par un admin)
+const ROAD_TAG = { autoroute: { highway: 'trunk' }, route: { highway: 'secondary' }, chemin: { highway: 'track' }, rail: { railway: 'rail' } };
+function migrateRoads() {
+  if (!isAdmin() || migrateRoads.busy) return; const rs = list(W.roads); if (!rs.length) return;
+  migrateRoads.busy = true; const upd = {};
+  for (const r of rs) {
+    if (!r.pts || r.pts.length < 2) { upd['roads/' + r.id] = null; continue; }
+    let pts = r.pts;
+    if (r.curve && pts.length > 2) { const out = []; for (let i = 0; i < pts.length - 1; i++) { const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2; for (let k = 0; k < 8; k++) { const t = k / 8, t2 = t * t, t3 = t2 * t; out.push([0, 1].map(j => .5 * ((2 * p1[j]) + (-p0[j] + p2[j]) * t + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2 + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t3))); } } out.push(pts[pts.length - 1]); pts = out; }
+    upd['osm/f/r' + r.id] = { k: 'w', p: pts.flat().map(v => Math.round(v * 1000) / 1000), t: { ...(ROAD_TAG[r.type] || ROAD_TAG.route) }, cid: r.countryId || null, by: r.by || me.uid, byName: 'import', at: r.at || Net.now() };
+    upd['roads/' + r.id] = null;
+  }
+  Net.multi(upd).then(() => Net.log('Anciennes routes converties pour l\'éditeur de carte')).catch(e => console.warn(e)).finally(() => { migrateRoads.busy = false; });
+}
 // une route doit rester sur la terre ferme, et (pour un pays) sur son propre territoire
 // recharge toute la carte depuis le serveur (efface l'état local, utile si l'affichage a des blocs bizarres)
 async function resyncMap() {
@@ -881,7 +896,9 @@ function refreshMapPanel() {
   if (!$('#palette')) return;
   const layer = MapView.getLayer(), admin = isAdmin(), mc = myCountry();
   // outils visibles : l'admin a tout ; un pays a seulement routes et lieux (chez lui) ; un visiteur regarde
-  const allowed = admin ? null : mc ? ['pan', 'info', 'road', 'marker', 'fit'] : ['pan', 'info', 'fit'];
+  const allowed = admin ? null : mc ? ['pan', 'info', 'marker', 'fit'] : ['pan', 'info', 'fit'];
+  $('#editBtn').classList.toggle('hidden', !admin && !mc);
+  if (!admin && !mc && Editor.active) Editor.close(true);
   $$('#toolButtons button').forEach(b => { b.classList.toggle('hidden', !!allowed && !allowed.includes(b.dataset.tool)); b.disabled = false; });
   if (allowed && !allowed.includes(MapView.getTool())) selectTool('pan');
   ['#layerGroup', '#brushGroup', '#paletteGroup', '#undoBtn', '#redoBtn'].forEach(q => { const el = $(q); if (el) el.classList.toggle('hidden', !admin); });
@@ -1003,7 +1020,7 @@ function setMapStyle(st) {
   if (st === 'globe') { MapGlobe.show(); return; }
   MapGlobe.hide();
   MapView.setStyle(st);
-  const a = st === 'terrain' ? 30 : 72; $('#polAlpha').value = a; $('#polAlphaVal').textContent = a + ' %'; MapView.setPolAlpha(a / 100);
+  const a = st === 'terrain' ? 30 : 45; $('#polAlpha').value = a; $('#polAlphaVal').textContent = a + ' %'; MapView.setPolAlpha(a / 100);
 }
 
 // ---------- globes ----------
@@ -1016,7 +1033,7 @@ const HomeGlobe = (() => {
     const resize = () => { starsCv.width = starsCv.clientWidth; starsCv.height = starsCv.clientHeight; stars = []; const n = Math.floor(starsCv.width * starsCv.height / 3500); for (let i = 0; i < n; i++) stars.push({ x: Math.random() * starsCv.width, y: Math.random() * starsCv.height, r: Math.random() * 1.3 + .2, p: Math.random() * 6.28, s: Math.random() * 1.5 + .3, gold: Math.random() < .15 }); };
     resize(); window.addEventListener('resize', resize);
   }
-  async function refreshTex() { needTex = false; texT = Date.now(); const c = await GlobeTex.build('light', .78); g3.setTexture(c); }
+  async function refreshTex() { needTex = false; texT = Date.now(); const c = await GlobeTex.build('osm', .78); g3.setTexture(c); }
   function frame() {
     if (!running) return; requestAnimationFrame(frame);
     if (needTex && Date.now() - texT > 4000) refreshTex();
@@ -1036,7 +1053,7 @@ const HomeGlobe = (() => {
   return { init, start() { if (running) return; running = true; g3.start(); frame(); }, stop() { running = false; g3 && g3.stop(); }, dirty() { needTex = true; } };
 })();
 const MapGlobe = (() => {
-  let g3 = null, style = 'light', needTex = true, hint = null, visible = false;
+  let g3 = null, style = 'osm', needTex = true, hint = null, visible = false;
   function ensure() {
     if (g3) return;
     g3 = new Globe3D($('#mapGlobe'), { autoRotate: 0, interactive: true, radius: .42, lon: 15, lat: 35, onPick: (p) => {
