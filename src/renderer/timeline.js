@@ -110,7 +110,9 @@ const Timeline = (() => {
   }
   function hitAt(x, y) { let best = null, bd = 10; for (const h of hits) { const d = Math.hypot(h.x - x, h.y - y); if (d < bd) { bd = d; best = h; } } return best; }
   async function add(e) {
-    return Net.add('timeline', { time: e.time ?? Net.gameNow(), title: e.title, type: e.type || 'event', text: e.text || '', by: Net.me ? Net.me.username : '' });
+    const r = await Net.add('timeline', { time: e.time ?? Net.gameNow(), title: e.title, type: e.type || 'event', text: e.text || '', by: Net.me ? Net.me.username : '' });
+    if (typeof Discord !== 'undefined') Discord.announce('timeline', { title: '📜 ' + e.title, text: (e.text || '') + `\n*${fmtDate(e.time ?? Net.gameNow())}*` });
+    return r;
   }
   function openAdd() {
     const t = new Date(Net.gameNow());

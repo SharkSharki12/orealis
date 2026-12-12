@@ -1,5 +1,5 @@
 // Le Monde d'Orealis — processus principal (fenêtre, carte embarquée, mises à jour GitHub)
-const { app, BrowserWindow, ipcMain, Menu, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, shell, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 let autoUpdater = null;
@@ -42,6 +42,45 @@ ipcMain.handle('map:initial-political', () => {
   return fs.readdirSync(dir).filter(n => n.endsWith('.png')).map(n => ({ key: n.slice(0, -4), data: 'data:image/png;base64,' + fs.readFileSync(path.join(dir, n)).toString('base64') }));
 });
 ipcMain.handle('app:version', () => app.getVersion());
+
+// ---- Discord : jeton du bot gardé chiffré sur CE PC (jamais envoyé dans la base) + appels HTTP sans CORS ----
+const DAPI = 'https://discord.com/api/v10';
+const tokFile = () => path.join(app.getPath('userData'), 'discord-bot.bin');
+function readToken() {
+  try { const b = fs.readFileSync(tokFile()); return safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(b) : b.toString('utf8'); } catch { return null; }
+}
+ipcMain.handle('discord:token:set', (_e, tok) => {
+  if (!tok) { try { fs.unlinkSync(tokFile()); } catch { } return true; }
+  fs.writeFileSync(tokFile(), safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(tok) : Buffer.from(tok, 'utf8'));
+  return true;
+});
+ipcMain.handle('discord:token:has', () => !!readToken());
+ipcMain.handle('discord:token:get', () => readToken());   // utilisé seulement pour la connexion temps réel du bot
+async function dfetch(url, opts, tries = 0) {
+  const r = await fetch(url, opts);
+  if (r.status === 429 && tries < 4) { const j = await r.json().catch(() => ({})); await new Promise(res => setTimeout(res, ((j.retry_after || 1) * 1000) + 100)); return dfetch(url, opts, tries + 1); }
+  const txt = await r.text(); let data = null; try { data = txt ? JSON.parse(txt) : null; } catch { data = txt; }
+  return { ok: r.ok, status: r.status, data };
+}
+function body(payload, files) {
+  if (!files || !files.length) return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) };
+  const fd = new FormData();
+  fd.append('payload_json', JSON.stringify(payload));
+  files.forEach((f, i) => fd.append('files[' + i + ']', new Blob([Buffer.from(f.b64, 'base64')], { type: f.type || 'image/png' }), f.name));
+  return { body: fd, headers: {} };
+}
+ipcMain.handle('discord:rest', async (_e, method, route, payload, files) => {
+  const tok = readToken(); if (!tok) return { ok: false, status: 0, data: 'Pas de jeton de bot sur ce PC' };
+  const b = payload === undefined ? { headers: {} } : body(payload, files);
+  try { return await dfetch(DAPI + route, { method, headers: { Authorization: 'Bot ' + tok, ...b.headers }, body: b.body }); }
+  catch (e) { return { ok: false, status: 0, data: String(e) }; }
+});
+ipcMain.handle('discord:webhook', async (_e, url, payload, files) => {
+  if (!/^https:\/\/(discord|discordapp)\.com\/api\/webhooks\//.test(url || '')) return { ok: false, status: 0, data: 'URL de webhook invalide' };
+  const b = body(payload, files);
+  try { return await dfetch(url + (url.includes('?') ? '&' : '?') + 'wait=true', { method: 'POST', headers: b.headers, body: b.body }); }
+  catch (e) { return { ok: false, status: 0, data: String(e) }; }
+});
 
 // ---- mises à jour automatiques (GitHub Releases) ----
 function send(ch, data) { if (win && !win.isDestroyed()) win.webContents.send(ch, data); }

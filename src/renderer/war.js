@@ -56,7 +56,7 @@ const War = (() => {
     try {
       await Net.patch('wars/' + id, { status: 'ended', ended: now(), result, peaceOffer: null });
       const A = country(w.attacker), D = country(w.defender);
-      await postNews(`Paix entre ${A ? A.name : '?'} et ${D ? D.name : '?'}`, result, 'peace');
+      await postNews(`Paix entre ${A ? A.name : '?'} et ${D ? D.name : '?'}`, result, 'peace', null, { countryId: w.attacker, others: [w.defender] });
       Net.log('Guerre terminée : ' + (A && A.name) + ' – ' + (D && D.name)); toast('La guerre est terminée');
     } catch (e) { fail(e); }
   }
@@ -80,7 +80,7 @@ const War = (() => {
       try {
         await Net.add('wars', { attacker: a, defender: d, started: now(), status: 'active', reason, score: { a: 0, d: 0 }, by: me.uid });
         const A = country(a), D = country(d);
-        await postNews(`${A.name} déclare la guerre à ${D.name} !`, reason || 'Les armées se mettent en marche.', 'war');
+        await postNews(`${A.name} déclare la guerre à ${D.name} !`, reason || 'Les armées se mettent en marche.', 'war', null, { countryId: a, others: [d] });
         Net.log('Guerre déclarée : ' + A.name + ' → ' + D.name);
         closeModal(); go('wars'); toast('La guerre est déclarée !');
       } catch (e) { fail(e); }
@@ -113,6 +113,7 @@ const War = (() => {
         const name = $('#nbN', m).value.trim() || def;
         const id = await Net.add('battles', { warId, attacker: w.attacker, defender: w.defender, area: [x0, y0, sw, sh], status: 'lobby', created: Net.now(), createdBy: me.uid, name });
         Net.log('Bataille créée : ' + name);
+        Discord.announce('battleStart', { title: '💥 ' + name, text: `**${(country(w.attacker) || {}).name || '?'}** attaque **${(country(w.defender) || {}).name || '?'}** sur ce front. Les généraux ont 10 minutes !`, countryId: w.attacker, others: [w.defender], area: [x0, y0, sw, sh] });
         closeModal(); Battle.open(id);
       } catch (e) { fail(e); }
     };

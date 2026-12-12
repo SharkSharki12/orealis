@@ -40,6 +40,16 @@
     "battles": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
     "battleState": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
     "battleOrders": { "$id": { ".read": "auth != null", ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
+    "config": {
+      "discord": {
+        ".read": "auth != null && root.child('users/' + auth.uid).exists()",
+        ".write": "root.child('users/' + auth.uid + '/role').val() == 'admin'"
+      }
+    },
+    "discordReq": {
+      ".read": "root.child('users/' + auth.uid + '/role').val() == 'admin'",
+      ".write": "root.child('users/' + auth.uid + '/role').val() == 'admin'"
+    },
     "presence": { ".read": true, "$uid": { ".write": "auth != null && auth.uid == $uid" } },
     "log": { ".read": "root.child('users/' + auth.uid + '/role').val() == 'admin'", "$id": { ".write": "auth != null && !data.exists()" } }
   }

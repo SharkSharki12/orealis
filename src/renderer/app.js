@@ -36,7 +36,7 @@ let booted = false;
   Net.startWorld();
   for (const l of ['terrain', 'political', 'build']) Net.watchChunks(l, (layer, key, d) => MapView.applyRemote(layer, key, d), () => MapView.setLoaded(l));
   Net.on('data', onData);
-  Net.on('auth', (u) => { me = u; applySession(); if (!booted) finishBoot(); renderAll(); });
+  Net.on('auth', (u) => { me = u; applySession(); if (!booted) finishBoot(); renderAll(); if (isAdmin()) setTimeout(() => Discord.start(), 4000); else Discord.stop(); });
   Net.on('me', (u) => { me = u; applySession(); });
   Net.on('connection', (c) => { $('#netBanner').classList.toggle('hidden', c || !booted); });
   setInterval(tick, 250);
@@ -58,6 +58,8 @@ function onData(key) {
   if (key === 'meta' && W.meta === null && booted && !me) openSetup();
   if (key === 'meta' && W.meta && W.meta.seeded && W.meta.seededV !== 2 && isAdmin() && !onData.asked) { onData.asked = true; setTimeout(() => confirmBox('Une <b>nouvelle carte de 1880</b> (côtes réelles, frontières recalées) est disponible. La charger pour tout le monde ? Les frontières peintes depuis seront remplacées.', seedPolitical, false), 1500); }
   if (key === 'roads') MapView.refresh();
+  if ((key === 'discord' || key === 'discordReq') && currentPage === 'admin' && adminTab === 'discord' && !(document.activeElement && document.activeElement.matches('input, textarea, select'))) renderAdmin();
+  if (key === 'discord' && isAdmin() && W.discord && W.discord.guildId && Discord.status === 'off' && !onData.dcTried) { onData.dcTried = true; Discord.start(); }
   if (key === 'countries') { MapView.scheduleLabels(); MapGlobe.dirty(); HomeGlobe.dirty(); }
   if (['markers', 'countries'].includes(key)) MapView.refresh();
   if (['timeline', 'wars', 'battles', 'news'].includes(key)) Timeline.draw();
@@ -376,8 +378,10 @@ function renderNews() {
   }).join('') || '<div class="empty">Le journal est vide.</div>';
   $$('#newsList [data-del]').forEach(b => b.onclick = () => confirmBox('Supprimer cette dépêche ?', () => Net.del('news/' + b.dataset.del).catch(fail)));
 }
-function postNews(title, text, kind = 'event', author = null) {
-  return Net.add('news', { time: now(), title, text, author, kind, by: me ? me.uid : null });
+function postNews(title, text, kind = 'event', author = null, extra = {}) {
+  return Net.add('news', { time: now(), title, text, author, kind, by: me ? me.uid : null }).then((id) => {
+    setTimeout(() => Discord.fromNews(kind, title, text, author, extra), extra.delay || 0); return id;
+  });
 }
 function openNewsEditor() {
   const c = myCountry();
@@ -451,7 +455,7 @@ function renderEditor(root, c, adminMode) {
   const body = () => {
     const b = $('#edBody', root);
     if (editorTab === 'identity') b.innerHTML = `<div class="card"><h3>Identité de la nation</h3>
-      <div class="grid2">${F('name', 'Nom court')}${F('official', 'Nom officiel')}${F('capital', 'Capitale')}${F('demonym', 'Gentilé (habitants)')}${F('motto', 'Devise')}${F('anthem', 'Hymne national')}${F('founded', 'Année de fondation')}
+      <div class="grid2">${F('name', 'Nom court')}${F('official', 'Nom officiel')}${F('capital', 'Capitale')}${F('demonym', 'Gentilé (habitants)')}${F('motto', 'Devise')}${F('anthem', 'Hymne national')}${F('founded', 'Année de fondation')}${F('discord.name', 'Ton pseudo Discord (pour être mentionné et recevoir le rôle de ta nation)')}
       </div>
       <div class="field"><label>Fuseaux horaires du pays <span class="muted small" style="text-transform:none;letter-spacing:0">— clique pour en ajouter ou en retirer (un ou plusieurs) · ★ = fuseau principal, celui de la capitale</span></label>
       <div class="tz-chips" id="tzChips"></div></div>
@@ -538,6 +542,98 @@ function resizeImage(url, mw, mh) {
   return new Promise(res => { const im = new Image(); im.onload = () => { const k = Math.min(1, mw / im.width, mh / im.height); const c = document.createElement('canvas'); c.width = im.width * k; c.height = im.height * k; c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); res(c.toDataURL('image/png')); }; im.src = url; });
 }
 
+// ---------------- Discord (onglet admin) ----------------
+const DS = { info: null, an: null, map: {}, has: null, loading: false };
+async function renderDiscordAdmin(b) {
+  if (!Discord.available()) { b.innerHTML = `<div class="card"><h3>💬 Discord</h3><p class="muted">Disponible dans l'application installée.</p></div>`; return; }
+  if (DS.has === null) { DS.has = await Discord.hasToken(); if (DS.has && !DS.info) DS.info = await Discord.info().catch(() => null); }
+  const C = W.discord || {}, linked = !!C.guildId, chans = C.channels || {};
+  const st = { on: '🟢 Bot en ligne (sur ce PC)', connecting: '🟡 Connexion au Discord…', other: '🔵 ' + Discord.statusMsg, error: '🔴 ' + Discord.statusMsg, off: DS.has ? '⚪ Bot arrêté' : '⚪ Pas de bot sur ce PC' }[Discord.status] || '';
+  const reqs = Object.entries(W.discordReq || {}).map(([id, r]) => ({ id, ...r })).sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) || b.at - a.at);
+  const kinds = Object.entries(Discord.KINDS);
+  b.innerHTML = `
+  <div class="card dc-hero"><div class="dc-logo">💬</div><div style="flex:1"><h3 style="margin:0">Serveur Discord ${linked ? '« ' + esc(C.guildName || '') + ' »' : ''}</h3>
+    <div class="muted small">${linked ? `Relié · ${Object.keys(chans).length} salons · bot <b>${esc(C.botName || '')}</b> · ${st}` : "Pas encore relié. Suis les étapes : c'est à faire une seule fois."}${Discord.statusMsg && Discord.status === 'connecting' ? '<br>' + esc(Discord.statusMsg) : ''}</div></div>
+    ${DS.has ? `<button class="btn small" id="dcRestart">↻ Redémarrer le bot</button>` : ''}</div>
+
+  <div class="card"><h3>① Créer le bot <span class="muted small" style="font-family:Inter">(sur le site de Discord, 2 minutes)</span></h3>
+    <ol class="dc-steps">
+      <li>Ouvre le <a href="#" id="dcPortal">portail des développeurs Discord</a> → <b>New Application</b> → nomme-la « Orealis ».</li>
+      <li>Onglet <b>Bot</b> → active <b>Message Content Intent</b> et <b>Server Members Intent</b> → <b>Save</b>.</li>
+      <li>Toujours dans <b>Bot</b> → <b>Reset Token</b> → <b>Copy</b>, puis colle le jeton ici (il reste chiffré sur ce PC, il n'est jamais envoyé aux autres joueurs).</li>
+    </ol>
+    <div class="row" style="gap:8px"><input type="password" id="dcTok" placeholder="${DS.has ? '•••••••• jeton enregistré sur ce PC' : 'Colle le jeton du bot ici'}" style="flex:1"><button class="btn gold" id="dcTokGo">Enregistrer</button>${DS.has ? '<button class="btn danger" id="dcTokRm">Retirer</button>' : ''}</div>
+    ${DS.info ? `<p class="small" style="margin-top:10px">✅ Bot reconnu : <b>${esc(DS.info.bot.username)}</b></p>` : ''}</div>
+
+  <div class="card ${DS.info ? '' : 'dc-off'}"><h3>② Inviter le bot sur le serveur</h3>
+    <p class="muted small">Ouvre le lien, choisis « Oréalis » et valide (il faut être propriétaire ou admin du serveur).</p>
+    <div class="row" style="gap:8px"><button class="btn gold" id="dcInvite" ${DS.info ? '' : 'disabled'}>➕ Inviter le bot sur Oréalis</button>
+    ${DS.info ? `<span class="small muted">Serveurs du bot : ${DS.info.guilds.map(g => '<b>' + esc(g.name) + '</b>').join(', ') || 'aucun pour l\'instant'}</span>` : ''}</div></div>
+
+  <div class="card ${DS.info && DS.info.guilds.length ? '' : 'dc-off'}"><h3>③ Analyser les salons et relier</h3>
+    <div class="row" style="gap:8px;margin-bottom:10px">${DS.info && DS.info.guilds.length ? `<select id="dcGuild">${DS.info.guilds.map(g => `<option value="${g.id}" ${g.id === (C.guildId || '1400456483476607117') ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>` : ''}<button class="btn" id="dcAnalyze" ${DS.info && DS.info.guilds.length ? '' : 'disabled'}>🔎 Analyser les salons</button></div>
+    ${DS.an ? `<table class="dc-map"><tr><th>Usage</th><th>Salon Discord</th><th></th></tr>${kinds.map(([k, K]) => `<tr><td>${K.label}</td><td><select data-kind="${k}"><option value="">— aucun —</option>${DS.an.channels.map(c => `<option value="${c.id}" ${DS.map[k] === c.id ? 'selected' : ''}>#${esc(c.name)}${c.cat ? ' · ' + esc(c.cat) : ''}</option>`).join('')}</select></td><td>${DS.map[k] ? '<span class="tag ok">trouvé</span>' : `<button class="btn small" data-mk="${k}">Créer le salon</button>`}</td></tr>`).join('')}</table>
+    <button class="btn gold" id="dcLink" style="margin-top:12px">🔗 Relier ces salons (webhooks + commandes du bot)</button>` : linked ? `<div class="dl">${kinds.map(([k, K]) => `<div><span>${K.label}</span><span>${chans[k] ? '#' + esc(chans[k].name) : '—'}</span></div>`).join('')}</div>` : ''}</div>
+
+  <div class="card ${linked ? '' : 'dc-off'}"><h3>④ Annonces automatiques</h3>
+    <div class="dc-events">${Object.entries(Discord.EVENTS).map(([k, [kind, label]]) => `<label class="check"><input type="checkbox" data-ev="${k}" ${(C.events || {})[k] === false ? '' : 'checked'}> ${label} <span class="muted small">→ ${chans[kind] ? '#' + esc(chans[kind].name) : 'salon non relié'}</span></label>`).join('')}</div></div>
+
+  <div class="card ${linked ? '' : 'dc-off'}"><h3>📣 Publier une annonce</h3>
+    <div class="grid2"><div class="field"><label>Titre</label><input id="dcAT" placeholder="Ex. : Grande session ce soir !"></div>
+    <div class="field"><label>Salon</label><select id="dcAK">${kinds.filter(([k]) => chans[k]).map(([k, K]) => `<option value="${k}">${K.label}</option>`).join('')}</select></div></div>
+    <div class="field"><label>Message</label><textarea id="dcAX" rows="4"></textarea></div>
+    <div class="row" style="gap:16px;flex-wrap:wrap"><label class="check"><input type="checkbox" id="dcAE"> Mentionner @everyone</label><label class="check"><input type="checkbox" id="dcAM"> Joindre la vue actuelle de la carte</label><span style="flex:1"></span><button class="btn gold" id="dcAGo">Publier sur Discord</button></div></div>
+
+  <div class="card ${linked ? '' : 'dc-off'}"><h3>🏗️ Demandes de construction <span class="muted small" style="font-family:Inter">(salon ${chans.constructions ? '#' + esc(chans.constructions.name) : 'des constructions'} + commande /construire)</span></h3>
+    ${reqs.length ? `<div class="dc-reqs">${reqs.slice(0, 40).map(r => `<div class="dc-req ${r.status}"><div><b>${esc(r.author)}</b> <span class="muted small">${new Date(r.at).toLocaleString('fr-FR')} · ${fmtDate(r.game || now())}</span><div>${esc(r.text)}</div>${r.note ? `<div class="muted small">Note : ${esc(r.note)}</div>` : ''}</div>
+      ${r.status === 'pending' ? `<div class="row" style="gap:6px"><button class="btn small gold" data-acc="${r.id}">✅ Accepter</button><button class="btn small danger" data-ref="${r.id}">❌ Refuser</button></div>` : `<span class="tag ${r.status === 'accepted' ? 'ok' : 'bad'}">${r.status === 'accepted' ? 'acceptée' : 'refusée'}</span>`}</div>`).join('')}</div>` : '<p class="muted small">Aucune demande. Les joueurs écrivent dans le salon des constructions ou utilisent /construire.</p>'}</div>
+
+  <div class="card ${linked ? '' : 'dc-off'}"><h3>🔗 Joueurs et rôles</h3>
+    <p class="muted small">Chaque pays indique son pseudo Discord (dans « Mon pays » ou ci-dessous). Le bot trouve le membre, le mentionne dans les annonces et lui donne le rôle de sa nation (avec sa couleur).</p>
+    <table class="dc-map"><tr><th>Nation</th><th>Pseudo Discord</th><th></th></tr>${countries().map(c => `<tr><td><span class="dot" style="background:${c.color}"></span>${esc(c.name)}</td><td><input data-dn="${c.id}" value="${esc((c.discord || {}).name || '')}" placeholder="pseudo"></td><td>${c.discord && c.discord.id ? '<span class="tag ok">relié</span>' : ''}</td></tr>`).join('')}</table>
+    <div class="row" style="gap:8px;margin-top:10px"><button class="btn" id="dcResolve">🔎 Retrouver les membres</button><button class="btn gold" id="dcRoles">🎖️ Créer / mettre à jour les rôles des nations</button></div></div>`;
+
+  const busy = async (btn, fn) => { if (btn) { btn.disabled = true; btn.dataset.t = btn.textContent; btn.textContent = '…'; } try { await fn(); } catch (e) { fail(e); } finally { if (btn && document.body.contains(btn)) { btn.disabled = false; btn.textContent = btn.dataset.t; } } };
+  $('#dcPortal').onclick = (e) => { e.preventDefault(); window.open('https://discord.com/developers/applications'); };
+  $('#dcTokGo').onclick = () => busy($('#dcTokGo'), async () => {
+    const t = $('#dcTok').value.trim(); if (!t) return;
+    const r = await Discord.setToken(t); if (!r.ok) return toast(r.msg, 'bad');
+    DS.has = true; DS.info = await Discord.info(); toast('Bot reconnu : ' + DS.info.bot.username); renderAdmin(); Discord.start();
+  });
+  if ($('#dcTokRm')) $('#dcTokRm').onclick = () => confirmBox('Retirer le jeton du bot de ce PC ? Le bot s\'arrêtera (les annonces par webhook continuent).', async () => { await Discord.setToken(null); DS.has = false; DS.info = null; renderAdmin(); }, false);
+  if ($('#dcRestart')) $('#dcRestart').onclick = () => { Discord.stop(); setTimeout(() => Discord.start(), 500); };
+  $('#dcInvite').onclick = () => DS.info && window.open(DS.info.invite);
+  if ($('#dcAnalyze')) $('#dcAnalyze').onclick = () => busy($('#dcAnalyze'), async () => {
+    DS.info = await Discord.info(); const g = $('#dcGuild') ? $('#dcGuild').value : DS.info.guilds[0].id;
+    const a = await Discord.analyze(g); if (!a.ok) return toast(a.msg, 'bad');
+    DS.an = { ...a, guildId: g }; DS.map = { ...a.map, ...Object.fromEntries(Object.entries(C.channels || {}).filter(([, v]) => a.channels.some(c => c.id === v.id)).map(([k, v]) => [k, v.id])) };
+    toast(`${a.channels.length} salons analysés · ${Object.keys(DS.map).length} reconnus`); renderAdmin();
+  });
+  $$('[data-kind]', b).forEach(el => el.onchange = () => { DS.map[el.dataset.kind] = el.value || undefined; });
+  $$('[data-mk]', b).forEach(el => el.onclick = () => busy(el, async () => {
+    const ch = await Discord.createChannel(DS.an.guildId, el.dataset.mk); if (!ch) return toast('Création refusée : donne au bot « Gérer les salons ».', 'bad');
+    DS.an.channels.push({ id: ch.id, name: ch.name, cat: '' }); DS.map[el.dataset.mk] = ch.id; toast('Salon #' + ch.name + ' créé'); renderAdmin();
+  }));
+  if ($('#dcLink')) $('#dcLink').onclick = () => busy($('#dcLink'), async () => {
+    const g = DS.info.guilds.find(x => x.id === DS.an.guildId) || {};
+    const names = Object.fromEntries(DS.an.channels.map(c => [c.id, c.name]));
+    const r = await Discord.link(DS.an.guildId, g.name || '', Object.fromEntries(Object.entries(DS.map).filter(([, v]) => v)), names);
+    if (!r.ok) return toast(r.msg, 'bad');
+    DS.an = null; toast('Serveur relié ! Une annonce de bienvenue a été publiée.'); renderAdmin();
+  });
+  $$('[data-ev]', b).forEach(el => el.onchange = () => Net.patch('config/discord/events', { [el.dataset.ev]: el.checked }).catch(fail));
+  if ($('#dcAGo')) $('#dcAGo').onclick = () => busy($('#dcAGo'), async () => {
+    const t = $('#dcAT').value.trim(), x = $('#dcAX').value.trim(); if (!t && !x) return;
+    const ok = await Discord.manual($('#dcAK').value, t || 'Annonce', x, $('#dcAE').checked, $('#dcAM').checked);
+    toast(ok ? 'Annonce publiée sur Discord' : "L'annonce n'a pas pu partir", ok ? 'ok' : 'bad'); if (ok) { $('#dcAT').value = ''; $('#dcAX').value = ''; }
+  });
+  $$('[data-acc]', b).forEach(el => el.onclick = () => Discord.decide(el.dataset.acc, true).catch(fail));
+  $$('[data-ref]', b).forEach(el => el.onclick = () => { const m = modal(`<h2>Refuser la demande</h2><div class="field"><label>Raison (facultatif)</label><input id="rfN"></div><div class="actions"><button class="btn" data-close>Annuler</button><button class="btn danger" id="rfGo">Refuser</button></div>`); $('#rfGo', m).onclick = () => { Discord.decide(el.dataset.ref, false, $('#rfN', m).value.trim()).catch(fail); closeModal(); }; });
+  $$('[data-dn]', b).forEach(el => el.onchange = () => Net.patch('countries/' + el.dataset.dn + '/discord', { name: el.value.trim(), id: null }).catch(fail));
+  $('#dcResolve').onclick = () => busy($('#dcResolve'), async () => { const r = await Discord.resolveMembers(); if (!r.ok) return toast(r.msg, 'bad'); toast(`${r.n} joueur(s) retrouvé(s)${r.miss.length ? ' · introuvables : ' + r.miss.join(', ') : ''}`); });
+  $('#dcRoles').onclick = () => busy($('#dcRoles'), async () => { const r = await Discord.syncRoles(); if (!r.ok) return toast(r.msg, 'bad'); toast(`Rôles des nations à jour · ${r.n} joueur(s) ont reçu leur rôle`); });
+}
+
 // ---------------- Administration ----------------
 let adminTab = 'accounts';
 function renderAdmin() {
@@ -592,7 +688,7 @@ function renderAdmin() {
           if ($('#naMode').value === 'new') {
             const name = $('#naName').value.trim(); if (!name) { $('#naGo').disabled = false; return toast('Donne un nom au pays', 'bad'); }
             const c = newCountry(name, $('#naColor').value); countryId = c.id; delete c.id;
-            await Net.put('countries/' + countryId, c); Net.log('Pays fondé : ' + name);
+            await Net.put('countries/' + countryId, c); Net.log('Pays fondé : ' + name); Discord.announce('country', { title: '🏳️ Une nouvelle nation : ' + name, text: "Une nouvelle puissance entre dans l'Histoire d'Orealis.", countryId });
           } else countryId = $('#naMode').value;
         }
         await Net.createAccount(u, p, role, countryId);
@@ -633,7 +729,7 @@ function renderAdmin() {
           <button class="btn small danger" id="tReset">Revenir au 1er janvier 1880</button>
         </div></div>`;
     const curSpeed = () => (W.world && W.world.rp) ? SPEED_RP : SPEED_NORMAL;
-    const setT = async (ms, msg) => { try { await Net.setClock(ms, sp === 0 ? 0 : curSpeed()); Net.log(msg || ('Date réglée : ' + fmtDate(ms) + ' ' + fmtTime(ms))); toast('Date du monde mise à jour'); } catch (e) { fail(e); } };
+    const setT = async (ms, msg) => { try { await Net.setClock(ms, sp === 0 ? 0 : curSpeed()); Net.log(msg || ('Date réglée : ' + fmtDate(ms) + ' ' + fmtTime(ms))); Discord.announce('date', { title: '🕰️ Le monde est maintenant le ' + fmtDate(ms), text: `Il est **${fmtTime(ms, false)}** (UTC+0).` }); toast('Date du monde mise à jour'); } catch (e) { fail(e); } };
     $('#tSet').onclick = () => {
       const [y, mo, da] = $('#tDate').value.split('-').map(Number); const [h, mi, se] = ($('#tTime').value || '0:0:0').split(':').map(Number);
       const dt = new Date(0); dt.setUTCFullYear(y, mo - 1, da); dt.setUTCHours(h || 0, mi || 0, se || 0, 0); setT(dt.getTime());
@@ -642,7 +738,7 @@ function renderAdmin() {
     $$('[data-mon]').forEach(el => el.onclick = () => { const d = new Date(now()); d.setUTCMonth(d.getUTCMonth() + 1); setT(d.getTime()); });
     $$('[data-yr]').forEach(el => el.onclick = () => { const d = new Date(now()); d.setUTCFullYear(d.getUTCFullYear() + 1); setT(d.getTime()); });
     $('#tReset').onclick = () => confirmBox('Remettre le monde au 1er janvier 1880, 00:00 ?', () => setT(EPOCH_1880, 'Date remise à 1880'));
-    const rpSet = async (on) => { try { await Net.patch('world', { rp: on }); await Net.setClock(now(), on ? SPEED_RP : SPEED_NORMAL); Net.log(on ? 'Session RP lancée (×5)' : 'Session RP terminée'); if (on) Timeline.add({ title: 'Session RP', type: 'rp' }); toast(on ? 'Session RP lancée : le temps passe ×5' : 'Session RP terminée'); } catch (e) { fail(e); } };
+    const rpSet = async (on) => { try { await Net.patch('world', { rp: on }); await Net.setClock(now(), on ? SPEED_RP : SPEED_NORMAL); Net.log(on ? 'Session RP lancée (×5)' : 'Session RP terminée'); Discord.announce('rp', { title: on ? '🎭 La session RP commence !' : '🎭 Fin de la session RP', text: on ? 'Le temps passe maintenant **×5**. Rejoignez le monde !' : 'Le temps reprend son cours normal (×1).', everyone: on }); if (on) Timeline.add({ title: 'Session RP', type: 'rp' }); toast(on ? 'Session RP lancée : le temps passe ×5' : 'Session RP terminée'); } catch (e) { fail(e); } };
     if ($('#rpStart')) $('#rpStart').onclick = () => rpSet(true);
     if ($('#rpStop')) $('#rpStop').onclick = () => rpSet(false);
     if ($('#tPause')) $('#tPause').onclick = () => Net.setClock(now(), 0).then(() => Net.log('Temps en pause')).catch(fail);
@@ -660,6 +756,7 @@ function renderAdmin() {
     $('#wUpd').onclick = async () => { if (window.orealis) { const ok = await window.orealis.checkUpdate(); toast(ok ? 'Recherche lancée…' : 'Mises à jour disponibles uniquement dans la version installée', ok ? 'ok' : 'bad'); } };
     $('#adPw').onclick = openChangePassword;
   }
+  if (adminTab === 'discord') renderDiscordAdmin(b);
   if (adminTab === 'log') {
     b.innerHTML = `<div class="card"><h3>📜 Registre des actions</h3><div class="log" id="logBox">Chargement…</div></div>`;
     Net.F.get(Net.F.query(Net.R('log'), Net.F.limitToLast(300))).then(s => {
@@ -671,7 +768,7 @@ function renderAdmin() {
 function quickCountryFromColor(color) {
   const m = modal(`<h2>Nouveau pays</h2><div class="sub">Pays lié à la couleur <span class="dot" style="background:${color}"></span>${color} sur la carte.</div><div class="field"><label>Nom</label><input id="ncN"></div><div class="field"><label>Couleur</label><input type="color" id="ncC" value="${color}"></div><div class="actions"><button class="btn" data-close>Annuler</button><button class="btn gold" id="ncGo">Créer</button></div>`);
   setTimeout(() => $('#ncN', m).focus(), 40);
-  $('#ncGo', m).onclick = async () => { const n = $('#ncN', m).value.trim(); if (!n) return; const c = newCountry(n, $('#ncC', m).value); const id = c.id; delete c.id; c.official = n; try { await Net.put('countries/' + id, c); Net.log('Pays fondé : ' + n); closeModal(); toast('Pays « ' + n + ' » créé'); } catch (e) { fail(e); } };
+  $('#ncGo', m).onclick = async () => { const n = $('#ncN', m).value.trim(); if (!n) return; const c = newCountry(n, $('#ncC', m).value); const id = c.id; delete c.id; c.official = n; try { await Net.put('countries/' + id, c); Net.log('Pays fondé : ' + n); Discord.announce('country', { title: '🏳️ Une nouvelle nation : ' + n, text: "Une nouvelle puissance entre dans l'Histoire d'Orealis.", countryId: id }); closeModal(); toast('Pays « ' + n + ' » créé'); } catch (e) { fail(e); } };
 }
 function openAdminCountry(id) { go('admin'); renderEditor($('#adminBody'), country(id), true); }
 
@@ -703,7 +800,12 @@ function bindMap() {
   MapView.on('canRoad', () => !!me && me.role !== 'none' && (isAdmin() || !!myCountry()));
   MapView.on('roadCheck', (a, b) => roadCheck(a, b));
   MapView.on('roadErr', (msg) => toast(msg, 'bad'));
-  MapView.on('roadDone', (pts, o) => { Net.add('roads', { pts, type: o.type, curve: !!o.curve, by: me.uid, countryId: me.countryId || null, at: Net.now() }).then(() => toast('Route construite')).catch(fail); });
+  MapView.on('roadDone', (pts, o) => { Net.add('roads', { pts, type: o.type, curve: !!o.curve, by: me.uid, countryId: me.countryId || null, at: Net.now() }).then(() => {
+    toast('Route construite');
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), len = Math.round(pts.slice(1).reduce((a, p, i) => a + Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]), 0) / MAP_K / 7.25 * 111);
+    const names = { autoroute: 'route nationale', route: 'route', chemin: 'chemin', rail: 'voie ferrée' };
+    Discord.announce('road', { title: `🛣️ Nouvelle ${names[o.type] || 'route'}${myCountry() ? ' — ' + myCountry().name : ''}`, text: `Longueur : environ **${fmtNum(len)} km**.`, countryId: me.countryId || null, at: { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }, zoomW: Math.max(900, (Math.max(...xs) - Math.min(...xs)) * 1.5, (Math.max(...ys) - Math.min(...ys)) * 2.4) });
+  }).catch(fail); });
   MapView.on('roadInfo', r => openRoadInfo(r));
   $('#customColor').oninput = e => { MapView.setColor(e.target.value); $$('#palette .sw').forEach(s => s.classList.remove('active')); $('#colorHint').textContent = e.target.value; };
   $$('[data-show]').forEach(c => c.onchange = () => { MapView.setShow(c.dataset.show, c.checked); if (c.dataset.show === 'terrain') updateLegend(); });
@@ -858,7 +960,10 @@ function openMarkerEditor(w, existing, kind) {
       if (mk.type === 'capital' && mk.countryId) { for (const o of list(W.markers)) if (o.id !== id && o.countryId === mk.countryId && o.type === 'capital') upd['markers/' + o.id + '/type'] = 'city'; upd['countries/' + mk.countryId + '/capital'] = name; }
     }
     upd['markers/' + id] = mk;
-    try { await Net.multi(upd); Net.log((existing ? 'Lieu modifié : ' : 'Lieu ajouté : ') + name); closeModal(); } catch (e) { fail(e); }
+    try {
+      await Net.multi(upd); Net.log((existing ? 'Lieu modifié : ' : 'Lieu ajouté : ') + name); closeModal();
+      if (!existing && kind !== 'text') Discord.announce('place', { title: (mk.type === 'capital' ? '👑 Nouvelle capitale : ' : '🏙️ Nouvelle ville : ') + name, text: mk.countryId && country(mk.countryId) ? 'Fondée par **' + country(mk.countryId).name + '**.' : '', countryId: mk.countryId || null, at: { x: mk.x, y: mk.y }, zoomW: 1400 });
+    } catch (e) { fail(e); }
   };
   const del = $('#mkDel', m); if (del) del.onclick = () => Net.del('markers/' + existing.id).then(() => { closeModal(); Net.log('Lieu supprimé : ' + existing.name); }).catch(fail);
   $('#mkN', m).onkeydown = e => { if (e.key === 'Enter') $('#mkGo', m).click(); };

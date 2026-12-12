@@ -357,7 +357,7 @@ const Battle = (() => {
       if (o === O_D && m.countryId !== B.defender) upd['markers/' + m.id + '/countryId'] = B.defender;
     }
     if (Object.keys(upd).length) Net.multi(upd).catch(() => {});
-    postNews(B.name || 'Bataille', resultText, 'battle').catch(() => {});
+    postNews(B.name || 'Bataille', resultText, 'battle', null, { countryId: winner === 'a' ? B.attacker : B.defender, others: [winner === 'a' ? B.defender : B.attacker], area: [F.x0, F.y0, F.w, F.h], delay: 2500 }).catch(() => {});
     Net.log('Bataille terminée : ' + (B.name || '') + ' — ' + resultText);
   }
 

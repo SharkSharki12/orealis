@@ -30,7 +30,7 @@ const Net = (() => {
   const now = () => Date.now() + offset;
 
   // ---------- état du monde partagé ----------
-  const W = { meta: null, world: null, users: {}, countries: {}, news: {}, markers: {}, roads: {}, timeline: {}, wars: {}, battles: {}, presence: {}, log: {} };
+  const W = { discord: {}, discordReq: {}, meta: null, world: null, users: {}, countries: {}, news: {}, markers: {}, roads: {}, timeline: {}, wars: {}, battles: {}, presence: {}, log: {} };
   const subs = [], byKey = {};
   function watch(path, key, transform) {
     const r = R(path);
@@ -83,7 +83,7 @@ const Net = (() => {
     if (meSub) { meSub(); meSub = null; }
     if (!u) { me = null; presStarted = null; emit('auth', null); if (F.signInAnonymously) F.signInAnonymously(auth).catch(() => {}); return; }
     if (u.isAnonymous) { if (me) { me = null; emit('auth', null); } if (presStarted !== u.uid) { presStarted = u.uid; startPresence(u.uid, { name: 'Visiteur', visitor: true }); } watch('users', 'users'); return; }
-    watch('users', 'users');
+    watch('users', 'users'); watch('config/discord', 'discord', v => v || {}); watch('discordReq', 'discordReq');
     let first = true;
     // le profil peut arriver juste après la création du compte : on l'écoute en continu
     meSub = F.onValue(R('users/' + u.uid), s => {

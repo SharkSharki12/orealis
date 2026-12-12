@@ -367,3 +367,24 @@ img.ic { width: 22px; height: 22px; object-fit: contain; vertical-align: middle;
 @media (max-width: 1500px) { #nav button img.ic { width: 22px; height: 22px; } #nav button { padding: 10px 9px; font-size: 13.5px; } }
 .tzc i { color: inherit; }
 .tzc.on:not(.main) i { opacity: .55; }
+/* --- v2.4 : Discord --- */
+.dc-hero { display: flex; align-items: center; gap: 16px; background: linear-gradient(135deg, rgba(88,101,242,.22), rgba(232,190,98,.06)); }
+.dc-logo { width: 54px; height: 54px; border-radius: 16px; display: grid; place-items: center; font-size: 28px; background: #5865f2; box-shadow: 0 6px 18px rgba(88,101,242,.45); }
+.dc-steps { margin: 6px 0 14px 18px; line-height: 1.8; color: #c1cadc; }
+.dc-steps a { color: #f6dc9c; }
+.dc-off { opacity: .5; pointer-events: none; }
+.dc-map { width: 100%; border-collapse: collapse; }
+.dc-map th { text-align: left; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); padding: 6px 8px; }
+.dc-map td { padding: 6px 8px; border-top: 1px solid var(--line2); }
+.dc-map select, .dc-map input { width: 100%; }
+.dc-events { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 4px 18px; }
+.dc-reqs { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow: auto; }
+.dc-req { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line2); background: rgba(255,255,255,.02); }
+.dc-req > div:first-child { flex: 1; }
+.dc-req.pending { border-color: rgba(232,190,98,.45); }
+.dc-req.refused { opacity: .6; }
+.tag.ok { background: rgba(79,194,138,.18); color: #7fe0b0; }
+.tag.bad { background: rgba(224,96,90,.18); color: #f19a95; }
+#dcTok, #dcGuild, .dc-map input, .dc-map select { padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line2); background: rgba(0,0,0,.28); outline: none; color: var(--text); }
+#dcTok:focus, #dcGuild:focus, .dc-map input:focus, .dc-map select:focus { border-color: var(--gold); }
+#dcGuild option, .dc-map select option { background: var(--panel-solid); }
