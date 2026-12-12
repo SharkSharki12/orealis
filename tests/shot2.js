@@ -9,7 +9,8 @@ const fs = require('fs');
     window.orealis = {
       mapInfo: async () => ({ maxZoom: 7, tileSize: 512, ext: 'webp', root: 'file:///home/claude/orealis/map' }),
       initialPolitical: async () => Promise.all(pol.map(k => new Promise(r => { const im = new Image(); im.onload = () => { const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; c.getContext('2d').drawImage(im, 0, 0); r({ key: k, data: c.toDataURL() }); }; im.onerror = () => r({ key: k, data: null }); im.src = 'file:///home/claude/orealis/map/pol/' + k + '.png'; }))),
-      version: async () => '2.1.0', onUpdate() {}, installUpdate() {}, checkUpdate: async () => false
+      mapVectors: async () => { const g = async (n) => { try { return await (await fetch('file:///home/claude/orealis/map/' + n)).arrayBuffer(); } catch (e) { return null; } }; return { rivers: await g('rivers.bin'), land: await g('land.bin') }; },
+      version: async () => '2.2.0', onUpdate() {}, installUpdate() {}, checkUpdate: async () => false
     };
   }, pol);
   await p.goto('file:///home/claude/orealis/src/renderer/test.html');
@@ -39,12 +40,16 @@ const fs = require('fs');
   await p.click('[data-page=map]'); await shot('02-carte-monde', 3500);
   await p.evaluate(() => { const q = { x: xOfLon(8, 'eur'), y: yOfLat(48, 'eur') }; MapView.centerOn(q.x, q.y, 0.075); }); await shot('03-europe', 4000);
   await p.evaluate(() => { const q = { x: xOfLon(5, 'eur'), y: yOfLat(48.8, 'eur') }; MapView.centerOn(q.x, q.y, 0.42); }); await shot('04-zoom-routes', 4500);
-  await p.click('[data-style=terrain]'); await shot('05-terrain-zoom', 4000);
+  await p.evaluate(() => { const q = { x: xOfLon(4.6, 'eur'), y: yOfLat(46.2, 'eur') }; MapView.centerOn(q.x, q.y, 1.6); }); await shot('04b-zoom-rivieres', 4500);
+  await p.click('[data-style=terrain]'); await shot('04c-zoom-rivieres-terrain', 4500);
+  await p.evaluate(() => { const q = { x: xOfLon(5, 'eur'), y: yOfLat(48.8, 'eur') }; MapView.centerOn(q.x, q.y, 0.42); });
+  await shot('05-terrain-zoom', 4000);
   await p.evaluate(() => { const q = { x: xOfLon(60, 'eur'), y: yOfLat(35, 'eur') }; MapView.centerOn(q.x, q.y, 0.035); }); await shot('06-terrain-asie', 4000);
   await p.click('[data-style=globe]'); await shot('07-globe', 7000);
   await p.click('[data-style=light]');
   await p.click('#toolButtons [data-tool=road]'); await p.evaluate(() => { const q = { x: xOfLon(5, 'eur'), y: yOfLat(48.8, 'eur') }; MapView.centerOn(q.x, q.y, 0.3); });
   await p.mouse.click(700, 400); await p.mouse.click(820, 470); await p.mouse.move(950, 430); await shot('08-outil-route', 1200);
+  console.log('road over sea ->', await p.evaluate(() => roadCheck(null, { x: xOfLon(-3, 'eur'), y: yOfLat(46, 'eur') })), '| land ->', await p.evaluate(() => roadCheck(null, { x: xOfLon(3, 'eur'), y: yOfLat(47, 'eur') })));
   await p.keyboard.press('Escape');
   // admin : choisir la couleur sur la carte
   await p.click('[data-page=admin]'); await p.waitForTimeout(500);
@@ -69,10 +74,21 @@ const fs = require('fs');
   await p.mouse.click(ord[0], ord[1], { button: 'right' });
   await p.waitForTimeout(25000); await shot('14-bataille-combat', 100);
   await p.waitForTimeout(25000); await shot('15-bataille-front', 100);
+  for (let k = 0; k < 6; k++) { await p.mouse.move(800, 560); await p.mouse.wheel(0, -300); await p.waitForTimeout(100); }
+  await shot('15b-bataille-zoom', 600);
   await p.evaluate(() => Battle._finish(null)); await p.waitForTimeout(3000); await shot('16-bataille-fin', 100);
   await p.click('#bfBack'); await p.click('[data-page=map]');
   await p.evaluate(() => { const q = { x: xOfLon(6.8, 'eur'), y: yOfLat(48.8, 'eur') }; MapView.centerOn(q.x, q.y, 0.12); }); await shot('17-carte-apres-bataille', 3500);
   await p.click('[data-page=wars]'); await shot('18-guerres', 800);
+  // joueur France : pas de peinture, outils retirés, routes seulement chez lui
+  await p.evaluate(async () => { await Net.logout(); });
+  await p.waitForTimeout(800);
+  await p.evaluate(async () => { await Net.login('france', 'france1'); });
+  await p.waitForTimeout(2500);
+  await p.click('[data-page=map]'); await p.evaluate(() => { const q = { x: xOfLon(3, 'eur'), y: yOfLat(47, 'eur') }; MapView.centerOn(q.x, q.y, 0.12); });
+  await p.click('#onlineChip'); await shot('19-joueur-carte', 3000);
+  console.log('player road in Germany ->', await p.evaluate(() => roadCheck(null, { x: xOfLon(11, 'eur'), y: yOfLat(51, 'eur') })), '| in France ->', await p.evaluate(() => roadCheck(null, { x: xOfLon(2.5, 'eur'), y: yOfLat(47, 'eur') })));
+  console.log('tools visible:', await p.evaluate(() => [...document.querySelectorAll('#toolButtons button')].filter(b => !b.classList.contains('hidden')).map(b => b.dataset.tool).join(',')));
   console.log('errors:', errs.slice(0, 20));
   await b.close();
 })();

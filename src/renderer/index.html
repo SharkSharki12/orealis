@@ -23,7 +23,7 @@
     <button data-page="admin" class="need-admin hidden">Administration</button>
   </nav>
   <div id="account">
-    <div id="onlineChip" class="online-chip" title="Joueurs en ligne"><i></i><span id="onlineCount">0</span></div>
+    <div id="onlineChip" class="online-chip" title="Joueurs en ligne"><i></i><span id="onlineCount">0</span></div><div id="onlinePop" class="online-pop glass hidden"></div>
     <button id="loginBtn" class="btn gold">Se connecter</button>
     <div id="userChip" class="hidden">
       <div id="userFlag" class="chip-flag"></div>
@@ -96,7 +96,7 @@
           <button data-tool="fit" title="Vue d'ensemble">🌍<span>Monde</span></button>
         </div>
       </div>
-      <div class="tool-group">
+      <div class="tool-group" id="layerGroup">
         <div class="tg-title">Calque de construction</div>
         <div class="seg" id="layerSeg">
           <button data-layer="political" class="active">Politique</button>
@@ -104,7 +104,7 @@
           <button data-layer="build">Constructions</button>
         </div>
       </div>
-      <div class="tool-group">
+      <div class="tool-group" id="brushGroup">
         <div class="tg-title">Pinceau <span id="brushVal" class="val">40 px</span></div>
         <input type="range" id="brushSize" min="0" max="100" value="60">
         <div class="tg-title">Opacité <span id="opacityVal" class="val">100 %</span></div>
@@ -134,6 +134,7 @@
         <label class="check"><input type="checkbox" data-show="timezones"> Fuseaux horaires</label>
         <label class="check"><input type="checkbox" data-show="markers" checked> Villes & textes</label>
         <label class="check"><input type="checkbox" data-show="roads" checked> Routes et voies ferrées</label>
+        <label class="check"><input type="checkbox" data-show="rivers" checked> Rivières et ruisseaux</label>
         <label class="check"><input type="checkbox" data-show="labels" checked> Noms des pays et des mers</label>
         <label class="check"><input type="checkbox" data-show="borders" checked> Traits de frontière</label>
         <label class="check"><input type="checkbox" data-show="grid"> Méridiens / parallèles</label>
@@ -234,6 +235,7 @@
 <script src="data.js"></script>
 <script src="flags.js"></script>
 <script src="globe3d.js"></script>
+<script src="vectors.js"></script>
 <script src="map.js"></script>
 <script src="net.js"></script>
 <script src="timeline.js"></script>

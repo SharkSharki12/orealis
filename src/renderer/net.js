@@ -31,11 +31,12 @@ const Net = (() => {
 
   // ---------- état du monde partagé ----------
   const W = { meta: null, world: null, users: {}, countries: {}, news: {}, markers: {}, roads: {}, timeline: {}, wars: {}, battles: {}, presence: {}, log: {} };
-  const subs = [];
+  const subs = [], byKey = {};
   function watch(path, key, transform) {
     const r = R(path);
+    if (byKey[key]) { try { byKey[key](); } catch { } }
     const fn = F.onValue(r, s => { W[key] = transform ? transform(s.val()) : (s.val() || {}); emit('data', key); }, e => emit('error', e));
-    subs.push(fn);
+    subs.push(fn); byKey[key] = fn;
   }
   function startWorld() {
     stopWorld();
@@ -64,16 +65,15 @@ const Net = (() => {
     await F.set(R('world/clock'), { baseGame, baseReal: F.serverTimestamp(), speed });
   }
 
-  // ---------- présence ----------
-  let presRef = null;
-  function startPresence(user) {
-    presRef = R('presence/' + user.uid);
-    F.onValue(R('.info/connected'), s => {
-      if (!s.val() || !presRef) return;
-      F.onDisconnect(presRef).update({ online: false, at: F.serverTimestamp() });
-      F.update(presRef, { online: true, at: F.serverTimestamp(), name: user.username || '' });
-    });
-    setInterval(() => { if (presRef && connected) F.update(presRef, { at: F.serverTimestamp() }); }, 20000);
+  // ---------- présence (joueurs connectés + visiteurs anonymes) ----------
+  let presRef = null, presInfo = null, presTimer = null, presConn = null;
+  function startPresence(uid, info) {
+    if (presRef && presRef.key !== uid) F.update(presRef, { online: false, at: F.serverTimestamp() }).catch(() => {});
+    presRef = R('presence/' + uid); presInfo = info;
+    const ping = () => { if (!presRef || !connected) return; F.onDisconnect(presRef).update({ online: false, at: F.serverTimestamp() }); F.update(presRef, { online: true, at: F.serverTimestamp(), ...presInfo }).catch(() => {}); };
+    if (!presConn) presConn = F.onValue(R('.info/connected'), s => { if (s.val()) ping(); });
+    ping();
+    clearInterval(presTimer); presTimer = setInterval(() => { if (presRef && connected) F.update(presRef, { at: F.serverTimestamp(), online: true }).catch(() => {}); }, 15000);
   }
 
   // ---------- comptes ----------
@@ -81,7 +81,9 @@ const Net = (() => {
   let meSub = null, presStarted = null;
   F.onAuthStateChanged(auth, (u) => {
     if (meSub) { meSub(); meSub = null; }
-    if (!u) { me = null; emit('auth', null); return; }
+    if (!u) { me = null; presStarted = null; emit('auth', null); if (F.signInAnonymously) F.signInAnonymously(auth).catch(() => {}); return; }
+    if (u.isAnonymous) { if (me) { me = null; emit('auth', null); } if (presStarted !== u.uid) { presStarted = u.uid; startPresence(u.uid, { name: 'Visiteur', visitor: true }); } watch('users', 'users'); return; }
+    watch('users', 'users');
     let first = true;
     // le profil peut arriver juste après la création du compte : on l'écoute en continu
     meSub = F.onValue(R('users/' + u.uid), s => {
@@ -89,16 +91,18 @@ const Net = (() => {
       if (!prof) { if (first) { first = false; setTimeout(() => { if (!me || me.uid !== u.uid) { me = { uid: u.uid, username: u.email.split('@')[0], role: 'none' }; emit('auth', me); } }, 4000); } return; }
       const wasNew = !me || me.uid !== u.uid || me.role === 'none';
       me = { uid: u.uid, ...prof, role: prof.disabled ? 'none' : prof.role };
-      if (presStarted !== u.uid && !prof.disabled) { presStarted = u.uid; startPresence(me); }
+      if (presStarted !== u.uid && !prof.disabled) { presStarted = u.uid; startPresence(u.uid, { name: prof.username || '', visitor: null, countryId: prof.countryId || null, role: prof.role || null }); }
       emit(wasNew ? 'auth' : 'me', me);
     }, () => {});
   });
   async function login(username, password) {
+    const old = presRef;
     await F.signInWithEmailAndPassword(auth, emailOf(username), password);
+    if (old && presRef === old) F.update(old, { online: false, at: F.serverTimestamp() }).catch(() => {});
   }
   async function logout() {
     if (presRef) await F.update(presRef, { online: false, at: F.serverTimestamp() }).catch(() => {});
-    presRef = null;
+    presRef = null; presStarted = null;
     await F.signOut(auth);
   }
   // premier lancement : le premier compte créé devient administrateur
@@ -144,8 +148,9 @@ const Net = (() => {
     myWrites.set(layer + '|' + key, t);
     return F.set(R(`chunks/${layer}/${key}`), dataURL ? { d: dataURL, t, by: me ? me.uid : null } : null);
   }
-  function watchChunks(layer, onChunk) {
+  function watchChunks(layer, onChunk, onLoaded) {
     const r = R('chunks/' + layer);
+    if (onLoaded) { let un = null, done = false; un = F.onValue(r, () => { if (done) return; done = true; setTimeout(() => { try { un && un(); } catch { } onLoaded(); }, 0); }, () => onLoaded()); }
     const h = (s) => { const v = s.val(); const mine = myWrites.get(layer + '|' + s.key); if (v && mine && mine >= v.t) return; onChunk(layer, s.key, v ? v.d : null); };
     F.onChildAdded(r, h); F.onChildChanged(r, h);
     F.onChildRemoved(r, s => onChunk(layer, s.key, null));

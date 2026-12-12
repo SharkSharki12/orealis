@@ -12,14 +12,14 @@ const MapView = (() => {
   let cv, ctx, mm, mmCtx, W = 0, H = 0, dpr = 1;
   const view = { x: 0, y: 0, s: 0.03 };
   let minS = 0.01;
-  const show = { terrain: true, political: true, build: true, timezones: false, markers: true, grid: false, roads: true, labels: true, borders: true };
+  const show = { terrain: true, political: true, build: true, timezones: false, markers: true, grid: false, roads: true, labels: true, borders: true, rivers: true };
   let tool = 'pan', activeLayer = 'political', brush = 40, opacity = 1, soft = false, color = '#c0392b';
   let perms = { view: true, paint: false, layers: [], lockColor: null };
   let undoStack = [], redoStack = [], stroke = null, linePrev = null;
   const dirtySave = new Set(), thumbQueue = new Set();
   let needs = true, mouse = { sx: -1, sy: -1, wx: 0, wy: 0, in: false }, panning = null, spaceDown = false, frame = 0;
   let base = null, baseThumb = null, mapStyle = 'light'; const baseCache = new Map();
-  const cb = { info: () => {}, marker: () => {}, text: () => {}, pick: () => {}, hover: () => {}, markers: () => [], time: () => EPOCH_1880, countryColor: () => '#fff', changed: () => {}, upload: async () => {}, synced: () => {}, countries: () => [], roads: () => [], roadDone: () => {}, roadInfo: () => {}, canRoad: () => false };
+  const cb = { info: () => {}, marker: () => {}, text: () => {}, pick: () => {}, hover: () => {}, markers: () => [], time: () => EPOCH_1880, countryColor: () => '#fff', changed: () => {}, upload: async () => {}, synced: () => {}, countries: () => [], roads: () => [], roadDone: () => {}, roadInfo: () => {}, canRoad: () => false, roadCheck: () => null, roadErr: () => {} };
 
   // ---------- blocs (avec mise en veille mémoire : seuls ~300 blocs restent décompressés) ----------
   const MAX_LIVE = 300, UNDO_BUDGET = 320 * 1024 * 1024, CHB = CH * CH * 4;
@@ -35,7 +35,7 @@ const MapView = (() => {
     let c = L.chunks.get(key);
     if (!c && create) {
       const thumb = document.createElement('canvas'); thumb.width = thumb.height = TS;
-      c = { key, cx, cy, layer, canvas: null, ctx: null, blob: null, thumb, tctx: thumb.getContext('2d'), last: 0 };
+      c = { key, cx, cy, layer, canvas: null, ctx: null, blob: null, thumb, tctx: thumb.getContext('2d'), last: 0, fresh: true };
       makeCanvas(c);
       L.chunks.set(key, c);
     }
@@ -44,7 +44,15 @@ const MapView = (() => {
   }
   function ensure(c) { // décompresse un bloc en veille
     if (c.canvas) return Promise.resolve(c);
-    if (!c.loading) { const im = new Image(); im.src = c.blob; c.loading = im.decode().catch(() => {}).then(() => { if (!c.canvas) { makeCanvas(c); try { c.ctx.drawImage(im, 0, 0); } catch {} } c.blob = null; c.loading = null; needs = true; return c; }); }
+    if (!c.loading) {
+      const src = c.blob;
+      const dec = async () => { for (let t = 0; t < 3; t++) { const im = new Image(); im.src = src; try { await im.decode(); return im; } catch { await new Promise(r => setTimeout(r, 120 * (t + 1))); } } return null; };
+      c.loading = dec().then((im) => {
+        if (!c.canvas) { makeCanvas(c); if (im) c.ctx.drawImage(im, 0, 0); else c.broken = true; }
+        if (c.blob === src) c.blob = null; else if (c.blob) { const nb = c.blob; c.blob = null; const im2 = new Image(); im2.src = nb; im2.decode().then(() => { if (c.canvas) { c.ctx.clearRect(0, 0, CH, CH); c.ctx.drawImage(im2, 0, 0); c.broken = false; refreshThumb(c.layer, c); needs = true; } }).catch(() => {}); }
+        c.loading = null; needs = true; return c;
+      });
+    }
     return c.loading;
   }
   async function getLive(layer, cx, cy, create) { const c = chunk(layer, cx, cy, create); if (c && !c.canvas) await ensure(c); return c; }
@@ -132,7 +140,7 @@ const MapView = (() => {
       if (snap) c.ctx.putImageData(snap, 0, 0); else c.ctx.clearRect(0, 0, CH, CH);
       tracePath(c, s.pts, s.r, s.erase, s.col, s.alpha, s.soft);
       thumbQueue.add(s.layer + '|' + key);
-      dirtySave.add(s.layer + '|' + key);
+      dirtySave.add(s.layer + '|' + key); c.localT = Date.now();
     }
     needs = true;
   }
@@ -429,10 +437,10 @@ const MapView = (() => {
   }
   // --- routes (vectorielles, droites ou courbes)
   const ROAD_STYLES = {
-    autoroute: { w: 70, min: 2.2, max: 15, fill: '#fbd277', casing: '#d99a33', minS: 0 },
-    route: { w: 45, min: 1.6, max: 11, fill: '#ffffff', casing: '#b9b2a4', minS: 0.012 },
-    chemin: { w: 24, min: 1, max: 6, fill: '#d9c7a6', casing: null, dash: [4, 3], minS: 0.035 },
-    rail: { w: 30, min: 1.5, max: 8, fill: '#6f6f6f', casing: null, rail: true, minS: 0.01 }
+    autoroute: { w: 3.2, min: 1.5, max: 9, fill: '#ffd36b', casing: '#d8952c', minS: 0.018 },
+    route: { w: 2.2, min: 1.1, max: 7, fill: '#ffffff', casing: '#c9c1b2', minS: 0.045 },
+    chemin: { w: 1.3, min: .9, max: 4, fill: '#f4ead4', casing: '#b9a98a', dash: [3, 2.2], minS: 0.14 },
+    rail: { w: 1.5, min: 1.1, max: 5, fill: '#7a7a80', casing: null, rail: true, minS: 0.035 }
   };
   function tracePath2(g, pts, curve) {
     g.beginPath(); const P = pts.map(q => toScreen(q[0], q[1]));
@@ -449,18 +457,18 @@ const MapView = (() => {
     const order = ['chemin', 'rail', 'route', 'autoroute'];
     for (const pass of ['casing', 'fill']) for (const type of order) {
       const st = ROAD_STYLES[type]; if (view.s < st.minS) continue;
-      const w = Math.max(st.min, Math.min(st.max, st.w * view.s));
+      const w = Math.max(st.min, Math.min(st.max, st.w * view.s)), fade = Math.min(1, (view.s - st.minS) / (st.minS * .6) + .35); ctx.globalAlpha = fade;
       for (const r of roads) {
         if ((r.type || 'route') !== type || !r.pts || r.pts.length < 2) continue;
-        if (pass === 'casing') { if (!st.casing) continue; ctx.strokeStyle = st.casing; ctx.lineWidth = w + 2; ctx.setLineDash([]); tracePath2(ctx, r.pts, r.curve); ctx.stroke(); }
+        if (pass === 'casing') { if (!st.casing) continue; ctx.strokeStyle = st.casing; ctx.lineWidth = w + Math.max(1, w * .35); ctx.setLineDash([]); tracePath2(ctx, r.pts, r.curve); ctx.stroke(); }
         else {
           ctx.strokeStyle = st.fill; ctx.lineWidth = w; ctx.setLineDash(st.dash ? st.dash.map(v => v * Math.max(1, w / 2)) : []); tracePath2(ctx, r.pts, r.curve); ctx.stroke();
-          if (st.rail) { ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1, w * .45); ctx.setLineDash([w * 2.2, w * 2.2]); tracePath2(ctx, r.pts, r.curve); ctx.stroke(); }
+          if (st.rail) { ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(.6, w * .42); ctx.setLineDash([w * 2.4, w * 2.4]); tracePath2(ctx, r.pts, r.curve); ctx.stroke(); }
           if (selRoad && r.id === selRoad.id) { ctx.strokeStyle = 'rgba(246,220,156,.8)'; ctx.lineWidth = w + 6; ctx.setLineDash([]); ctx.globalAlpha = .5; tracePath2(ctx, r.pts, r.curve); ctx.stroke(); ctx.globalAlpha = 1; }
         }
       }
     }
-    ctx.setLineDash([]); ctx.restore();
+    ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.restore();
   }
   let roadDraft = null, roadOpts = { type: 'route', curve: true }, selRoad = null;
   function finishRoad() { const d = roadDraft; roadDraft = null; needs = true; if (d && d.length >= 2) cb.roadDone(d, { ...roadOpts }); }
@@ -520,6 +528,11 @@ const MapView = (() => {
     drawBase(p.x, p.y, sw, sh);
     for (const n of ORDER) if (show[n]) drawLayer(n);
     ctx.imageSmoothingEnabled = true;
+    if (show.rivers && typeof Vec !== 'undefined' && Vec.ready) {
+      ctx.save(); ctx.setTransform(dpr * view.s, 0, 0, dpr * view.s, -view.x * view.s * dpr, -view.y * view.s * dpr);
+      Vec.drawRivers(ctx, view.x, view.y, view.x + W / view.s, view.y + H / view.s, view.s, mapStyle === 'terrain' ? '#5f9dd3' : '#8cc3ec');
+      ctx.restore();
+    }
     if (show.roads) drawRoads();
     if (show.grid) drawGrid(p.x, p.y, sw, sh);
     if (show.timezones) drawTimezones(p.x, p.y, sw, sh);
@@ -527,7 +540,7 @@ const MapView = (() => {
     if (show.markers) drawMarkers();
     if (roadDraft && roadDraft.length) {
       const pts = mouse.in ? roadDraft.concat([[mouse.wx, mouse.wy]]) : roadDraft;
-      const st = ROAD_STYLES[roadOpts.type]; const w = Math.max(st.min, Math.min(st.max, st.w * view.s));
+      const st = ROAD_STYLES[roadOpts.type]; const w = Math.max(st.min + .6, Math.min(st.max, st.w * view.s));
       ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.globalAlpha = .85;
       if (st.casing) { ctx.strokeStyle = st.casing; ctx.lineWidth = w + 2; tracePath2(ctx, pts, roadOpts.curve); ctx.stroke(); }
       ctx.strokeStyle = st.fill; ctx.lineWidth = w; tracePath2(ctx, pts, roadOpts.curve); ctx.stroke();
@@ -572,7 +585,8 @@ const MapView = (() => {
   function loop() { animate(); if (needs) { needs = false; render(); } requestAnimationFrame(loop); }
 
   // ---------- entrées ----------
-  const canPaintLayer = () => perms.paint && perms.layers.includes(activeLayer);
+  const loaded = { terrain: false, political: false, build: false };
+  const canPaintLayer = () => perms.paint && perms.layers.includes(activeLayer) && (loaded[activeLayer] || (cb.notLoaded && cb.notLoaded(), false));
   function onDown(e) {
     cv.setPointerCapture(e.pointerId);
     const w = toWorld(e.offsetX, e.offsetY);
@@ -583,6 +597,8 @@ const MapView = (() => {
       if (!cb.canRoad()) return cb.denied && cb.denied();
       if (!roadDraft) roadDraft = [];
       if (e.detail >= 2 && roadDraft.length >= 2) return finishRoad();
+      const prev = roadDraft[roadDraft.length - 1], err = cb.roadCheck(prev ? { x: prev[0], y: prev[1] } : null, w);
+      if (err) { cb.roadErr(err, w); return; }
       roadDraft.push([Math.round(w.x), Math.round(w.y)]); needs = true; return;
     }
     if (tool === 'brush' || tool === 'eraser') {
@@ -676,7 +692,8 @@ const MapView = (() => {
       for (const k of keys) {
         const [layer, key] = k.split('|'); const c = layers[layer].chunks.get(key);
         let data = null;
-        if (c && c.canvas) { if (isEmpty(c)) removeChunk(layer, c); else data = c.canvas.toDataURL('image/png'); }
+        if (c && c.broken) continue;
+        if (c && c.canvas) { if (isEmpty(c)) { if (c.fresh || !loaded[layer]) continue; removeChunk(layer, c); } else data = c.canvas.toDataURL('image/png'); }
         else if (c) data = c.blob;
         try { await cb.upload(layer, key, data); } catch (e) { console.error(e); dirtySave.add(k); }
       }
@@ -698,6 +715,13 @@ const MapView = (() => {
         c = { key, cx, cy, layer, canvas: null, ctx: null, blob: url, thumb, tctx: thumb.getContext('2d'), last: 0 };
         layers[layer].chunks.set(key, c);
       }
+      if (c.canvas && c.fresh && (dirtySave.has(layer + '|' + key) || c.pinned || c.localT)) {
+        // notre trait a été posé sur un bloc pas encore reçu : on glisse le bloc du serveur dessous
+        c.ctx.save(); c.ctx.globalCompositeOperation = 'destination-over'; c.ctx.drawImage(im, 0, 0); c.ctx.restore();
+        c.fresh = false; c.broken = false; dirtySave.add(layer + '|' + key); scheduleSync();
+        refreshThumb(layer, c); needs = true; remoteCount++; return;
+      }
+      c.fresh = false; c.broken = false;
       if (c.canvas) { c.ctx.clearRect(0, 0, CH, CH); c.ctx.drawImage(im, 0, 0); } else c.blob = url;
       c.tctx.clearRect(0, 0, TS, TS); c.tctx.drawImage(im, 0, 0, TS, TS);
       const o = CH / OVF; layers[layer].ovCtx.clearRect(cx * o, cy * o, o, o); layers[layer].ovCtx.drawImage(im, cx * o, cy * o, o, o);
@@ -777,6 +801,10 @@ const MapView = (() => {
     },
     resize, fit, undo, redo, flush, loadBase, applyRemote, renderRegion, basePixelIsWater, paintCells,
     remoteCount: () => remoteCount,
+    setLoaded(l) { loaded[l] = true; },
+    isLoaded: (l) => !!loaded[l],
+    politicalAt(x, y) { return readPixel('political', x, y); },
+    dropPending(layer) { for (const k of [...dirtySave]) if (k.startsWith(layer + '|')) dirtySave.delete(k); },
     setPolAlpha(v) { polAlpha = v; needs = true; },
     on(name, fn) { cb[name] = fn; },
     setTool(t) { if (t !== 'poly') poly = null; tool = t; updateCursor(); needs = true; },

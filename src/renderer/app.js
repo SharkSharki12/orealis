@@ -32,9 +32,9 @@ let booted = false;
   HomeGlobe.init(); HomeGlobe.start();
   MapView.init($('#mapCanvas'), $('#minimap'));
   bindMap(); bindUI(); Timeline.init();
-  MapView.loadBase();
+  MapView.loadBase(); Vec.load().then(() => MapView.refresh());
   Net.startWorld();
-  for (const l of ['terrain', 'political', 'build']) Net.watchChunks(l, (layer, key, d) => MapView.applyRemote(layer, key, d));
+  for (const l of ['terrain', 'political', 'build']) Net.watchChunks(l, (layer, key, d) => MapView.applyRemote(layer, key, d), () => MapView.setLoaded(l));
   Net.on('data', onData);
   Net.on('auth', (u) => { me = u; applySession(); if (!booted) finishBoot(); renderAll(); });
   Net.on('me', (u) => { me = u; applySession(); });
@@ -78,6 +78,7 @@ function onUpdate(d) {
 
 // ---------------- Horloge ----------------
 function tick() {
+  if (Date.now() - (tick.on || 0) > 5000) { tick.on = Date.now(); renderOnline(); }
   const t = now();
   $('#clockDate').textContent = fmtDate(t);
   $('#clockUtc').textContent = fmtTime(t);
@@ -96,11 +97,16 @@ function tick() {
   if (MapView.getShow().timezones && currentPage === 'map' && Math.floor(Date.now() / 1000) !== tick.s) { tick.s = Math.floor(Date.now() / 1000); MapView.refresh(); }
   if (Math.floor(Date.now() / 1000) % 5 === 0 && tick.tl !== Math.floor(Date.now() / 5000)) { tick.tl = Math.floor(Date.now() / 5000); Timeline.draw(); }
 }
-function renderOnline() {
+function onlineList() {
   const t = Net.now();
-  const on = Object.values(W.presence || {}).filter(p => p.online && t - (p.at || 0) < 60000);
-  $('#onlineCount').textContent = on.length;
-  $('#onlineChip').title = 'En ligne : ' + (on.map(p => p.name).join(', ') || 'personne');
+  return Object.entries(W.presence || {}).filter(([, p]) => p.online && t - (p.at || 0) < 45000).map(([uid, p]) => ({ uid, ...p }));
+}
+function renderOnline() {
+  const on = onlineList(), players = on.filter(p => !p.visitor), vis = on.length - players.length;
+  $('#onlineCount').textContent = on.length + (on.length > 1 ? ' en ligne' : ' en ligne');
+  $('#onlineChip').title = 'Clique pour voir qui est connecté';
+  const pop = $('#onlinePop'); if (!pop || pop.classList.contains('hidden')) return;
+  pop.innerHTML = `<div class="op-title">Connectés · ${on.length}</div>` + (players.map(p => { const c = p.countryId && country(p.countryId); return `<div class="op-row">${c ? `<span class="op-flag">${flagSVG(c.flag)}</span>` : '<span class="op-flag op-admin">★</span>'}<div><b>${esc(c ? c.name : p.name || '?')}</b><small>${p.role === 'admin' ? 'Administrateur' : esc(p.name || '')}${p.uid === (me && me.uid) ? ' · toi' : ''}</small></div><i class="op-dot"></i></div>`; }).join('') || '<div class="muted small">Aucun joueur connecté</div>') + (vis ? `<div class="op-row op-vis"><span class="op-flag">👁</span><div><b>${vis} visiteur${vis > 1 ? 's' : ''}</b><small>sur l'accueil, pas encore connecté${vis > 1 ? 's' : ''}</small></div><i class="op-dot"></i></div>` : '');
 }
 function isOnline(uid) { const p = W.presence && W.presence[uid]; return !!(p && p.online && Net.now() - (p.at || 0) < 60000); }
 
@@ -131,6 +137,8 @@ function renderAll() { renderPage(currentPage); renderHome(); Timeline.draw(); r
 function updateWarBadge() { const n = list(W.wars).filter(w => w.status === 'active').length; const b = $('#warCount'); b.textContent = n; b.classList.toggle('hidden', !n); }
 
 function bindUI() {
+  $('#onlineChip').onclick = (e) => { e.stopPropagation(); const p = $('#onlinePop'); p.classList.toggle('hidden'); renderOnline(); };
+  document.addEventListener('click', (e) => { const p = $('#onlinePop'); if (p && !p.contains(e.target)) p.classList.add('hidden'); });
   $$('#nav button').forEach(b => b.onclick = () => go(b.dataset.page));
   document.addEventListener('click', e => { const g = e.target.closest('[data-goto]'); if (g) go(g.dataset.goto); });
   $('#loginBtn').onclick = () => openLogin();
@@ -175,7 +183,6 @@ function applySession() {
   }
   $('#heroLogin').textContent = me ? (isAdmin() ? "Ouvrir l'administration" : 'Gérer mon pays') : 'Rejoindre le monde';
   if (isAdmin()) MapView.setPerms({ paint: true, layers: ['terrain', 'political', 'build'], lockColor: null });
-  else if (myCountry()) MapView.setPerms({ paint: true, layers: ['political', 'build'], lockColor: myCountry().color });
   else MapView.setPerms({ paint: false, layers: [], lockColor: null });
   if (!myCountry() && currentPage === 'mycountry') go('home');
   if (!isAdmin() && currentPage === 'admin') go('home');
@@ -206,9 +213,10 @@ async function seedPolitical() {
   const keep = new Set(items.map(i => i.key));
   for (const k of MapView.chunksOf('political').keys()) if (!keep.has(k)) items.push({ key: k, data: null });
   const m = modal(`<h2>Carte politique de 1880</h2><div class="sub">Envoi des frontières sur le serveur…</div><div class="meter"><i id="seedBar" style="width:0%"></i></div><p class="muted small" id="seedTxt"></p>`);
-  let done = 0;
+  let done = 0; MapView.dropPending('political');
+  const write = async (it) => { for (let t = 0; t < 4; t++) { try { await Net.writeChunk('political', it.key, it.data); return; } catch (e) { await new Promise(r => setTimeout(r, 800 * (t + 1))); } } throw new Error('Envoi impossible du bloc ' + it.key); };
   for (let i = 0; i < items.length; i += 8) {
-    await Promise.all(items.slice(i, i + 8).map(it => Net.writeChunk('political', it.key, it.data)));
+    await Promise.all(items.slice(i, i + 8).map(write));
     done = Math.min(items.length, i + 8);
     const bar = $('#seedBar', m); if (bar) bar.style.width = (done / items.length * 100) + '%';
     const tx = $('#seedTxt', m); if (tx) tx.textContent = `${done} / ${items.length} blocs`;
@@ -670,7 +678,9 @@ function bindMap() {
   $$('#roadCurve button').forEach(b => b.onclick = () => { MapView.setRoadOpts({ curve: b.dataset.rc === '1' }); $$('#roadCurve button').forEach(x => x.classList.toggle('active', x === b)); });
   MapView.on('countries', () => countries().map(c => ({ id: c.id, name: c.name, color: c.color || '#888888' })));
   MapView.on('roads', () => list(W.roads));
-  MapView.on('canRoad', () => !!me && me.role !== 'none');
+  MapView.on('canRoad', () => !!me && me.role !== 'none' && (isAdmin() || !!myCountry()));
+  MapView.on('roadCheck', (a, b) => roadCheck(a, b));
+  MapView.on('roadErr', (msg) => toast(msg, 'bad'));
   MapView.on('roadDone', (pts, o) => { Net.add('roads', { pts, type: o.type, curve: !!o.curve, by: me.uid, countryId: me.countryId || null, at: Net.now() }).then(() => toast('Route construite')).catch(fail); });
   MapView.on('roadInfo', r => openRoadInfo(r));
   $('#customColor').oninput = e => { MapView.setColor(e.target.value); $$('#palette .sw').forEach(s => s.classList.remove('active')); $('#colorHint').textContent = e.target.value; };
@@ -682,7 +692,8 @@ function bindMap() {
   MapView.on('markers', () => list(W.markers));
   MapView.on('time', () => now());
   MapView.on('countryColor', id => (W.countries[id] || {}).color || '#888');
-  MapView.on('denied', () => toast(me ? "Tu n'as pas le droit de modifier ce calque." : 'Connecte-toi pour construire sur la carte.', 'bad'));
+  MapView.on('notLoaded', () => toast('La carte se charge encore depuis le serveur… réessaie dans quelques secondes.'));
+  MapView.on('denied', () => !MapView.isLoaded(MapView.getLayer()) ? null : toast(me ? "Tu n'as pas le droit de modifier ce calque." : 'Connecte-toi pour construire sur la carte.', 'bad'));
   MapView.on('upload', (layer, key, data) => Net.writeChunk(layer, key, data));
   MapView.on('changed', () => { MapGlobe.dirty(); HomeGlobe.dirty(); const s = $('#syncState'); s.className = 'sync busy'; s.textContent = '● Envoi…'; });
   MapView.on('synced', (left) => { const s = $('#syncState'); s.className = 'sync ' + (left ? 'busy' : 'ok'); s.textContent = left ? '● Envoi…' : '● Synchronisé'; });
@@ -709,6 +720,17 @@ function nearestTerrain(hex) {
   for (const t of TERRAINS) { const b = rgbOf(t.color); const d = (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2; if (d < bd) { bd = d; best = t; } }
   return best;
 }
+// une route doit rester sur la terre ferme, et (pour un pays) sur son propre territoire
+function roadPointErr(p) {
+  if (typeof Vec !== 'undefined' && Vec.ready && !Vec.isLand(p.x, p.y)) return 'Impossible de construire une route sur l\'eau.';
+  if (!isAdmin()) { const mc = myCountry(); const c = countryByColor(MapView.politicalAt(p.x, p.y)); if (!mc || !c || c.id !== mc.id) return 'Tu ne peux construire que sur ton propre territoire.'; }
+  return null;
+}
+function roadCheck(a, b) {
+  let e = roadPointErr(b); if (e) return e;
+  if (a) { const L = Math.hypot(b.x - a.x, b.y - a.y), n = Math.min(80, Math.ceil(L / 6)); for (let i = 1; i < n; i++) { e = roadPointErr({ x: a.x + (b.x - a.x) * i / n, y: a.y + (b.y - a.y) * i / n }); if (e) return e.replace('construire', 'faire passer') ; } }
+  return null;
+}
 function countryByColor(hex) {
   if (!hex) return null;
   const a = rgbOf(hex); let best = null, bd = 700;
@@ -719,11 +741,12 @@ function setPaletteColor(col) { MapView.setColor(col); $('#customColor').value =
 function refreshMapPanel() {
   if (!$('#palette')) return;
   const layer = MapView.getLayer(), admin = isAdmin(), mc = myCountry();
-  const can = l => admin || (mc && (l === 'political' || l === 'build'));
-  $$('#layerSeg button').forEach(b => { b.disabled = !can(b.dataset.layer); });
-  const paintTools = ['brush', 'line', 'poly', 'road', 'eraser', 'marker', 'text', 'picker'];
-  $$('#toolButtons button').forEach(b => { if (paintTools.includes(b.dataset.tool)) b.disabled = !me || me.role === 'none'; });
-  if ((!me || me.role === 'none') && paintTools.includes(MapView.getTool())) selectTool('pan');
+  // outils visibles : l'admin a tout ; un pays a seulement routes et lieux (chez lui) ; un visiteur regarde
+  const allowed = admin ? null : mc ? ['pan', 'info', 'road', 'marker', 'fit'] : ['pan', 'info', 'fit'];
+  $$('#toolButtons button').forEach(b => { b.classList.toggle('hidden', !!allowed && !allowed.includes(b.dataset.tool)); b.disabled = false; });
+  if (allowed && !allowed.includes(MapView.getTool())) selectTool('pan');
+  ['#layerGroup', '#brushGroup', '#paletteGroup', '#undoBtn', '#redoBtn'].forEach(q => { const el = $(q); if (el) el.classList.toggle('hidden', !admin); });
+  if (!admin) MapView.setLayer('political');
   const pal = $('#palette'); let html = '';
   $('#customColor').parentElement.classList.toggle('hidden', layer === 'terrain' || (!admin && layer === 'political'));
   if (layer === 'terrain') { $('#paletteTitle').textContent = 'Type de terrain'; html = TERRAINS.map(t => `<div class="sw" data-c="${t.color}" title="${t.name}" style="background:${t.color}"></div>`).join(''); }
@@ -770,6 +793,7 @@ function showInfo(info) {
 }
 function openMarkerEditor(w, existing, kind) {
   if (!me || me.role === 'none') return;
+  if (!existing && !isAdmin()) { const c = countryByColor(MapView.politicalAt(w.x, w.y)), mc = myCountry(); if (!mc || !c || c.id !== mc.id) return toast('Tu ne peux placer un lieu que sur ton territoire.', 'bad'); }
   if (existing && !isAdmin() && existing.countryId !== me.countryId) return toast('Ce lieu appartient à un autre pays.', 'bad');
   kind = existing ? (existing.type === 'text' ? 'text' : 'marker') : kind;
   const m0 = existing || { x: w.x, y: w.y, type: kind === 'text' ? 'text' : 'city', name: '', countryId: me.countryId || null, size: 400, color: '#ffffff', italic: false };

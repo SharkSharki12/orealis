@@ -2,7 +2,7 @@
 import { initializeApp, deleteApp } from 'firebase/app';
 import {
   getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
-  onAuthStateChanged, updatePassword, setPersistence, browserLocalPersistence
+  onAuthStateChanged, updatePassword, signInAnonymously, setPersistence, browserLocalPersistence
 } from 'firebase/auth';
 import {
   getDatabase, ref, get, set, update, remove, push, onValue, onChildAdded, onChildChanged,
@@ -13,7 +13,7 @@ import {
 window.FB = {
   initializeApp, deleteApp,
   getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged,
-  updatePassword, setPersistence, browserLocalPersistence,
+  updatePassword, signInAnonymously, setPersistence, browserLocalPersistence,
   getDatabase, ref, get, set, update, remove, push, onValue, onChildAdded, onChildChanged, onChildRemoved,
   off, serverTimestamp, runTransaction, onDisconnect, query, orderByChild, limitToLast, child
 };

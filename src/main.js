@@ -32,6 +32,10 @@ ipcMain.handle('map:info', () => {
   if (!fs.existsSync(f)) return null;
   return { ...JSON.parse(fs.readFileSync(f, 'utf8')), root: 'file:///' + MAP_DIR.replace(/\\/g, '/') };
 });
+ipcMain.handle('map:vectors', () => {
+  const rd = (n) => { const f = path.join(MAP_DIR, n); return fs.existsSync(f) ? fs.readFileSync(f) : null; };
+  return { rivers: rd('rivers.bin'), land: rd('land.bin') };
+});
 ipcMain.handle('map:initial-political', () => {
   const dir = path.join(MAP_DIR, 'pol');
   if (!fs.existsSync(dir)) return [];

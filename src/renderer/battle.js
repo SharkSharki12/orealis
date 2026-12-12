@@ -25,13 +25,19 @@ const Battle = (() => {
     unsub.push(Net.F.onChildAdded(R('battleState/' + id + '/c'), cellH));
     unsub.push(Net.F.onChildChanged(R('battleState/' + id + '/c'), cellH));
     bindInput();
+    hbTimer = setInterval(() => {
+      if (!id || !B) return;
+      if (mySide && B.status !== 'ended') Net.patch('battles/' + id, { ['ctrlAt/' + mySide]: Net.now(), ['ctrl/' + mySide]: me.uid }).catch(() => {});
+      if (B.status !== 'ended' && F) checkHost();
+    }, 3000);
     requestAnimationFrame(loop);
   }
+  let hbTimer = null;
   let pendingInit = null, pendingCells = {};
   function applyInit() { if (!F || !pendingInit || isHost) return; F.own0 = rleDecode(pendingInit, F.cols * F.rows); F.own = F.own0.slice(); pendingInit = null; applyCells(); ownDirty = true; }
   function applyCells() { if (!F || pendingInit) return; for (const k in pendingCells) F.own[+k] = pendingCells[k]; pendingCells = {}; ownDirty = true; }
   function leave() {
-    active = false;
+    active = false; clearInterval(hbTimer); hbTimer = null;
     while (unsub.length) { const u = unsub.pop(); try { u(); } catch { } }
     hostTimers.forEach(clearInterval); hostTimers = [];
     if (id && B && mySide && B.ctrl && B.ctrl[mySide] === (me && me.uid)) Net.patch('battles/' + id + '/ctrl', { [mySide]: null }).catch(() => {});
@@ -44,7 +50,7 @@ const Battle = (() => {
     if (!F && !preparing) { preparing = true; try { await prepareField(); applyInit(); } catch (e) { console.error(e); } preparing = false; }
     if (!F || !B) return;
     const p = participant();
-    if (p && !mySide) { mySide = p; Net.patch('battles/' + id + '/ctrl', { [p]: me.uid }).catch(() => {}); }
+    if (p && !mySide) { mySide = p; Net.patch('battles/' + id, { ['ctrl/' + p]: me.uid, ['ctrlAt/' + p]: Net.now() }).catch(() => {}); }
     if (B.status !== 'ended') checkHost();
     if (isHost && B.startReq && B.status === 'lobby' && !sim) startSim();
     if (isHost && B.endReq && B.status === 'live' && sim) finish(null, 'La bataille a été arrêtée.');
@@ -60,14 +66,28 @@ const Battle = (() => {
   async function prepareField() {
     const [x0, y0, w, h] = B.area || [B.bbox[0] - 300, B.bbox[1] - 300, B.bbox[2] - B.bbox[0] + 600, B.bbox[3] - B.bbox[1] + 600];
     const cs = w / COLS, cols = COLS, rows = Math.round(h / cs);
-    const s = Math.min(1800 / w, 1200 / h); const FW = Math.round(w * s), FH = Math.round(h * s);
+    // fond de relief (texture douce) — les côtes, rivières et frontières sont redessinées en vectoriel, nettes
+    const s = Math.min(2, 2600 / w, 2000 / h); const FW = Math.round(w * s), FH = Math.round(h * s);
     const bg = document.createElement('canvas'); bg.width = FW; bg.height = FH;
     await MapView.renderRegion(bg.getContext('2d'), x0, y0, w, h, FW, FH, { skip: ['political', 'build'], style: 'terrain' });
     const px = bg.getContext('2d').getImageData(0, 0, FW, FH).data;
     const pol = document.createElement('canvas'); pol.width = cols; pol.height = rows;
     await MapView.renderRegion(pol.getContext('2d'), x0, y0, w, h, cols, rows, { only: ['political'], noBase: true, polAlpha: 1, nearest: true });
     const pd = pol.getContext('2d').getImageData(0, 0, cols, rows).data;
-    const speed = new Float32Array(cols * rows), def = new Float32Array(cols * rows).fill(1), own0 = new Uint8Array(cols * rows);
+    // masque terre/eau exact (vecteurs) et rivières
+    let landM = null, rivM = null, landPath = null, rivList = [];
+    if (typeof Vec !== 'undefined' && Vec.ready) {
+      landPath = Vec.landPath(x0 - 50, y0 - 50, x0 + w + 50, y0 + h + 50);
+      const lc = document.createElement('canvas'); lc.width = cols; lc.height = rows; const lg = lc.getContext('2d');
+      lg.setTransform(1 / cs, 0, 0, 1 / cs, -x0 / cs, -y0 / cs); lg.fillStyle = '#fff'; lg.fill(landPath, 'evenodd');
+      landM = lg.getImageData(0, 0, cols, rows).data;
+      rivList = Vec.riversIn(x0, y0, x0 + w, y0 + h, 250);
+      const rc = document.createElement('canvas'); rc.width = cols; rc.height = rows; const rg = rc.getContext('2d');
+      rg.setTransform(1 / cs, 0, 0, 1 / cs, -x0 / cs, -y0 / cs); rg.strokeStyle = '#fff'; rg.lineWidth = cs * .9; rg.lineCap = 'round';
+      for (const r of rivList) { rg.beginPath(); rg.moveTo(r.pts[0], r.pts[1]); for (let i = 2; i < r.pts.length; i += 2) rg.lineTo(r.pts[i], r.pts[i + 1]); rg.stroke(); }
+      rivM = rg.getImageData(0, 0, cols, rows).data;
+    }
+    const speed = new Float32Array(cols * rows), def = new Float32Array(cols * rows).fill(1), own0 = new Uint8Array(cols * rows), kind = new Uint8Array(cols * rows);
     const aCol = rgbOf((country(B.attacker) || {}).color || '#ff0000'), dCol = rgbOf((country(B.defender) || {}).color || '#0000ff');
     const near = (r, gg, b, c) => (r - c[0]) ** 2 + (gg - c[1]) ** 2 + (b - c[2]) ** 2 < 1800;
     for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
@@ -75,13 +95,15 @@ const Battle = (() => {
       const X = Math.min(FW - 1, Math.floor((c + .5) * cs * s)), Y = Math.min(FH - 1, Math.floor((r + .5) * cs * s)), j = (Y * FW + X) * 4;
       const R = px[j], G = px[j + 1], Bl = px[j + 2], br = (R + G + Bl) / 3;
       const wx = x0 + (c + .5) * cs, wy = y0 + (r + .5) * cs;
-      let sp = 1, df = 1;
-      if (wx < 0 || wy < 0 || wx > WORLD_W || wy > WORLD_H || (Bl > 150 && Bl > R + 35 && Bl > G + 5)) sp = 0;
-      else if (br > 228) { sp = .5; df = 1.2; }
-      else if (G > R + 18 && br < 150) { sp = .6; df = 1.3; }
-      else if (Math.abs(R - G) < 22 && Math.abs(G - Bl) < 30 && br < 175) { sp = .55; df = 1.6; }
-      else if (R > 205 && R > G && G > Bl + 15) { sp = .85; }
-      speed[i] = sp; def[i] = df;
+      let sp = 1, df = 1, k = 0;
+      const water = wx < 0 || wy < 0 || wx > WORLD_W || wy > WORLD_H || (landM ? landM[i * 4 + 3] < 128 : (Bl > 150 && Bl > R + 35 && Bl > G + 5));
+      if (water) sp = 0;
+      else if (br > 228) { sp = .5; df = 1.2; k = 3; }                                   // neige / glacier
+      else if (Math.abs(R - G) < 22 && Math.abs(G - Bl) < 30 && br < 175) { sp = .55; df = 1.6; k = 2; } // montagne
+      else if (G > R + 26 && G > Bl + 8 && br < 118) { sp = .6; df = 1.3; k = 1; }        // forêt dense
+      else if (R > 205 && R > G && G > Bl + 15) { sp = .85; k = 4; }                     // désert
+      if (sp && rivM && rivM[i * 4 + 3] > 100) { sp = Math.min(sp, .5); df = Math.max(df, 1.35); k = k || 5; }  // rivière : traversée lente
+      speed[i] = sp; def[i] = df; kind[i] = k;
       const q = i * 4;
       if (!sp) own0[i] = O_W;
       else if (pd[q + 3] < 100) own0[i] = O_U;
@@ -90,8 +112,18 @@ const Battle = (() => {
       else own0[i] = O_N;
     }
     const cities = list(W.markers).filter(m => m.type !== 'text' && m.x > x0 && m.y > y0 && m.x < x0 + w && m.y < y0 + h).map(m => ({ name: m.name, x: m.x - x0, y: m.y - y0, cap: m.type === 'capital' }));
-    F = { x0, y0, w, h, cs, cols, rows, own0, own: own0.slice(), speed, def, bg, FW, FH, s, cities };
-    ownCv = document.createElement('canvas'); ownCv.width = cols; ownCv.height = rows; ownDirty = true;
+    // symboles de relief (style War of Dots) : petits arbres et montagnes
+    const trees = new Path2D(), mounts = new Path2D(), snow = new Path2D();
+    const rnd = (n) => { const v = Math.sin(n * 91.7 + 13.1) * 43758.5; return v - Math.floor(v); };
+    for (let r = 0; r < rows; r += 2) for (let c = (r / 2) % 2; c < cols; c += 2) {
+      const i = r * cols + c, k = kind[i]; if (k !== 1 && k !== 2) continue;
+      const x = (c + .5 + (rnd(i) - .5) * .8) * cs, y = (r + .5 + (rnd(i + 7) - .5) * .8) * cs, z = cs * (.55 + rnd(i + 3) * .25);
+      if (k === 1) { trees.moveTo(x, y - z); trees.lineTo(x + z * .55, y + z * .35); trees.lineTo(x - z * .55, y + z * .35); trees.closePath(); }
+      else { mounts.moveTo(x - z, y + z * .45); mounts.lineTo(x, y - z * .75); mounts.lineTo(x + z, y + z * .45); snow.moveTo(x - z * .34, y - z * .2); snow.lineTo(x, y - z * .75); snow.lineTo(x + z * .34, y - z * .2); snow.closePath(); }
+    }
+    const roads = list(W.roads).filter(r => r.pts && r.pts.some(p => p[0] > x0 && p[1] > y0 && p[0] < x0 + w && p[1] < y0 + h));
+    F = { x0, y0, w, h, cs, cols, rows, own0, own: own0.slice(), speed, def, kind, bg, FW, FH, s, cities, landPath, trees, mounts, snow, roads };
+    ownCv = document.createElement('canvas'); ownDirty = true;
     cam.s = Math.min(cv.clientWidth / w, cv.clientHeight / h) * .96; cam.x = w / 2; cam.y = h / 2;
   }
   const cellOf = (x, y) => { const c = Math.floor(x / F.cs), r = Math.floor(y / F.cs); if (c < 0 || r < 0 || c >= F.cols || r >= F.rows) return -1; return r * F.cols + c; };
@@ -127,7 +159,7 @@ const Battle = (() => {
     }
     if (from[goal] < 0 && goal !== start) return [];
     const path = []; let n = goal, k = 0;
-    while (n !== start && n >= 0) { if (k++ % 2 === 0) path.push({ x: (n % cols + .5) * F.cs, y: (((n / cols) | 0) + .5) * F.cs }); n = from[n]; }
+    while (n !== start && n >= 0) { if (k++ >= 0) path.push({ x: (n % cols + .5) * F.cs, y: (((n / cols) | 0) + .5) * F.cs }); n = from[n]; }
     path.reverse(); path.push({ x: tx, y: ty });
     return path;
   }
@@ -135,12 +167,12 @@ const Battle = (() => {
   // ---------- hôte ----------
   async function checkHost() {
     if (!me || (!participant() && !isAdmin())) return;
-    const stale = !B.host || Net.now() - (B.hostAt || 0) > 9000 || (B.host !== me.uid && !isOnline(B.host));
+    const stale = !B.host || Net.now() - (B.hostAt || 0) > 8000;
     if (B.host === me.uid && !isHost) becomeHost();
     else if (stale && B.host !== me.uid) {
       const r = await Net.F.runTransaction(Net.R('battles/' + id), cur => {
         if (!cur) return cur;
-        if (!cur.host || Net.now() - (cur.hostAt || 0) > 9000 || !isOnline(cur.host)) { cur.host = me.uid; cur.hostAt = Net.now(); return cur; }
+        if (!cur.host || cur.host === me.uid || Net.now() - (cur.hostAt || 0) > 8000) { cur.host = me.uid; cur.hostAt = Net.now(); return cur; }
         return undefined;
       }).catch(() => null);
       if (r && r.committed) becomeHost();
@@ -196,13 +228,17 @@ const Battle = (() => {
     const per = Math.ceil(Math.sqrt(ids.length)), sp = F.cs * 1.3;
     ids.forEach((k, i) => {
       const u = sim.units[k];
-      u.path = astar(u.x, u.y, o.x + (i % per - (per - 1) / 2) * sp, o.y + (Math.floor(i / per) - (per - 1) / 2) * sp); u.manual = 8;
+      let path = astar(u.x, u.y, o.x + (i % per - (per - 1) / 2) * sp, o.y + (Math.floor(i / per) - (per - 1) / 2) * sp);
+      if (!path.length) path = astar(u.x, u.y, o.x, o.y);
+      u.path = path; u.manual = path.length > 0;
     });
   }
-  const ctrlIsAI = (side) => { const c = B.ctrl && B.ctrl[side]; return !c || !isOnline(c); };
+  const ctrlIsAI = (side) => { const c = B.ctrl && B.ctrl[side]; return !c || Net.now() - ((B.ctrlAt && B.ctrlAt[side]) || 0) > 12000; };
   function capture(u) {
     const side = u.s === 'a' ? O_A : O_D, c0 = Math.floor(u.x / F.cs), r0 = Math.floor(u.y / F.cs);
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    if (u.near < F.cs * .8) return;
+    const rad = u.near > F.cs * 2.2 ? 1 : 0;
+    for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) {
       const c = c0 + dx, r = r0 + dy; if (c < 0 || r < 0 || c >= F.cols || r >= F.rows) continue;
       const i = r * F.cols + c, o = F.own[i];
       if (o === side || o === O_W || o === O_N) continue;
@@ -222,17 +258,20 @@ const Battle = (() => {
       if (u.ch > 0) u.ch -= dt;
       if (u.eng) { const t = U[best]; const mult = (u.k === 'c' && u.ch > 0 ? 2.2 : 1) * (u.sup ? 1 : .55) * (0.8 + Math.random() * .4); t.hp -= st.dps * dt * mult / defAt(t.x, t.y); }
       if (!u.sup) u.hp -= 1.4 * dt;
-      if (u.manual > 0) u.manual -= dt;
     }
     for (const [k, u] of arr) if (u.hp <= 0) delete U[k];
     for (const u of Object.values(U)) {
-      if (u.near > F.cs * 3.5) capture(u);
-      if (!u.path.length || (u.eng && !(u.manual > 0 && u.k !== 'r'))) continue;
-      if (u.eng && u.k === 'r') continue;
+      capture(u);
+      if (!u.path.length) { u.manual = false; continue; }
+      if (u.eng && !u.manual) continue;               // au contact : on tient la ligne, sauf ordre du joueur
       const p = u.path[0], d = Math.hypot(p.x - u.x, p.y - u.y);
-      const sp = STATS[u.k].sp * Math.max(.25, speedAt(u.x, u.y) || .25) * dt;
-      if (d <= sp) { u.x = p.x; u.y = p.y; u.path.shift(); }
-      else { const nx = u.x + (p.x - u.x) / d * sp, ny = u.y + (p.y - u.y) / d * sp; if (speedAt(nx, ny) > 0) { u.x = nx; u.y = ny; } else u.path.shift(); }
+      const sp = STATS[u.k].sp * Math.max(.25, speedAt(u.x, u.y) || .25) * (u.eng ? .65 : 1) * dt;
+      if (d <= sp) { if (speedAt(p.x, p.y) > 0) { u.x = p.x; u.y = p.y; } u.path.shift(); continue; }
+      const nx = u.x + (p.x - u.x) / d * sp, ny = u.y + (p.y - u.y) / d * sp;
+      if (speedAt(nx, ny) > 0) { u.x = nx; u.y = ny; }
+      else if (speedAt(nx, u.y) > 0) u.x = nx;          // glisse le long d'un obstacle
+      else if (speedAt(u.x, ny) > 0) u.y = ny;
+      else { u.stuck = (u.stuck || 0) + 1; if (u.stuck > 5) { u.stuck = 0; u.path.shift(); } }
     }
     const vs = Object.values(U), R0 = F.cs * .9;
     for (let i = 0; i < vs.length; i++) for (let j = i + 1; j < vs.length; j++) {
@@ -264,7 +303,7 @@ const Battle = (() => {
     const E = side === 'a' ? O_D : O_A;
     const targets = []; for (let i = 0; i < F.own.length; i += 7) if (F.own[i] === E) targets.push(i);
     for (const u of mine) {
-      if (u.eng || u.path.length) continue;
+      if (u.eng || u.path.length || u.manual) continue;
       const near = foes.reduce((b, f) => { const d = Math.hypot(f.x - u.x, f.y - u.y); return d < b.d ? { f, d } : b; }, { f: null, d: 1e9 });
       if (near.f && near.d < F.cs * 18) { u.path = astar(u.x, u.y, near.f.x, near.f.y); continue; }
       const city = F.cities.filter(c => F.own[cellOf(c.x, c.y)] === E).sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))[0];
@@ -349,31 +388,52 @@ const Battle = (() => {
     const x = rgbOf(A), y = rgbOf(D);
     return (x[0] - y[0]) ** 2 + (x[1] - y[1]) ** 2 + (x[2] - y[2]) ** 2 < 6000 ? '#f4f1e8' : D;
   }
-  function redrawOwn() {
-    const { cols, rows, own } = F, gg = ownCv.getContext('2d'), im = gg.createImageData(cols, rows), d = im.data;
-    const a = rgbOf(sideColor('a')), b = rgbOf(sideColor('d'));
-    for (let i = 0; i < own.length; i++) {
-      const o = own[i], q = i * 4;
-      if (o === O_A) { d[q] = a[0]; d[q + 1] = a[1]; d[q + 2] = a[2]; d[q + 3] = 125; }
-      else if (o === O_D) { d[q] = b[0]; d[q + 1] = b[1]; d[q + 2] = b[2]; d[q + 3] = 125; }
-      else if (o === O_N) { d[q] = 60; d[q + 1] = 60; d[q + 2] = 70; d[q + 3] = 110; }
+  const KH = 6; let lastOwnDraw = 0, ownLines = null;
+  // courbe de niveau (marching squares) → Path2D net à tout zoom
+  function isoPath(f, U, V, lvl, step, ok) {
+    const pa = new Path2D();
+    const lerp = (a, b) => (lvl - a) / ((b - a) || 1e-6);
+    for (let y = 0; y < V - 1; y++) for (let x = 0; x < U - 1; x++) {
+      const i = y * U + x, a = f[i], b = f[i + 1], c = f[i + U + 1], d = f[i + U];
+      const k = (a > lvl ? 8 : 0) | (b > lvl ? 4 : 0) | (c > lvl ? 2 : 0) | (d > lvl ? 1 : 0);
+      if (k === 0 || k === 15) continue;
+      if (ok && !ok(x, y)) continue;
+      const T = [(x + lerp(a, b)) * step, y * step], R = [(x + 1) * step, (y + lerp(b, c)) * step], Bt = [(x + lerp(d, c)) * step, (y + 1) * step], L = [x * step, (y + lerp(a, d)) * step];
+      const seg = (p, q) => { pa.moveTo(p[0], p[1]); pa.lineTo(q[0], q[1]); };
+      switch (k) {
+        case 1: case 14: seg(L, Bt); break; case 2: case 13: seg(Bt, R); break; case 3: case 12: seg(L, R); break;
+        case 4: case 11: seg(T, R); break; case 6: case 9: seg(T, Bt); break; case 7: case 8: seg(L, T); break;
+        case 5: seg(L, T); seg(Bt, R); break; case 10: seg(T, R); seg(L, Bt); break;
+      }
     }
-    gg.putImageData(im, 0, 0); ownDirty = false;
-    // ligne de front : cases dont un voisin appartient au camp adverse (calcul CPU, 4× plus fin)
-    if (!eCv) eCv = document.createElement('canvas');
-    const S = 4; if (eCv.width !== cols * S) { eCv.width = cols * S; eCv.height = rows * S; }
-    const eg = eCv.getContext('2d'), ei = eg.createImageData(cols * S, rows * S), ed = ei.data, EW = cols * S;
-    const side = (o) => o === O_A ? 1 : o === O_D ? 2 : 0;
-    const dot = (X, Y, al) => { const q = (Y * EW + X) * 4; ed[q] = 20; ed[q + 1] = 14; ed[q + 2] = 12; ed[q + 3] = Math.max(ed[q + 3], al); };
-    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-      const a = side(own[r * cols + c]); if (!a) continue;
-      const right = c + 1 < cols ? side(own[r * cols + c + 1]) : 0, down = r + 1 < rows ? side(own[(r + 1) * cols + c]) : 0;
-      if (right && right !== a) for (let k = 0; k < S; k++) { dot(c * S + S - 1, r * S + k, 235); dot(c * S + S, r * S + k, 235); }
-      if (down && down !== a) for (let k = 0; k < S; k++) { dot(c * S + k, r * S + S - 1, 235); dot(c * S + k, r * S + S, 235); }
-    }
-    eg.putImageData(ei, 0, 0);
+    return pa;
   }
-  let eCv = null;
+  function redrawOwn() {
+    const { cols, rows, own, cs } = F, Wd = cols * KH, Hd = rows * KH;
+    if (ownCv.width !== Wd) { ownCv.width = Wd; ownCv.height = Hd; }
+    // indicateurs lissés (3×3) puis interpolation bilinéaire → frontières arrondies comme dans War of Dots
+    const ind = [new Float32Array(cols * rows), new Float32Array(cols * rows), new Float32Array(cols * rows)];
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const o = own[r * cols + c], t = o === O_A ? 0 : o === O_D ? 1 : o === O_N ? 2 : -1; if (t < 0) continue;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const x = c + dx, y = r + dy; if (x < 0 || y < 0 || x >= cols || y >= rows) continue; ind[t][y * cols + x] += dx || dy ? (dx && dy ? .06 : .1) : .36; }
+    }
+    const sample = (A, u, v) => { const x = Math.max(0, Math.min(cols - 1.001, u)), y = Math.max(0, Math.min(rows - 1.001, v)), xi = x | 0, yi = y | 0, fx = x - xi, fy = y - yi, i = yi * cols + xi; return (A[i] * (1 - fx) + A[i + 1] * fx) * (1 - fy) + (A[i + cols] * (1 - fx) + A[i + cols + 1] * fx) * fy; };
+    const gg = ownCv.getContext('2d'), im = gg.createImageData(Wd, Hd), dd = im.data;
+    const A = rgbOf(sideColor('a')), D = rgbOf(sideColor('d')), N = [90, 92, 104];
+    for (let Y = 0; Y < Hd; Y++) { const v = (Y + .5) / KH - .5; for (let X = 0; X < Wd; X++) {
+      const u = (X + .5) / KH - .5, a = sample(ind[0], u, v), d = sample(ind[1], u, v), n = sample(ind[2], u, v), m = Math.max(a, d, n);
+      if (m < .3) continue; const col = (a >= .3 && a >= d) ? A : d >= .3 ? D : N, q = (Y * Wd + X) * 4;
+      dd[q] = col[0]; dd[q + 1] = col[1]; dd[q + 2] = col[2]; dd[q + 3] = m === n ? 95 : 122;
+    } }
+    gg.putImageData(im, 0, 0);
+    // lignes vectorielles : contours de chaque camp + ligne de front
+    const S = 3, U = cols * S, V = rows * S, fa = new Float32Array(U * V), fd = new Float32Array(U * V), ff = new Float32Array(U * V);
+    for (let y = 0; y < V; y++) for (let x = 0; x < U; x++) { const u = x / S, v = y / S, a = sample(ind[0], u, v), d = sample(ind[1], u, v), k = y * U + x; fa[k] = a; fd[k] = d; ff[k] = a - d; }
+    const both = (x, y) => { const k = y * U + x; return fa[k] + fd[k] > .45 && fa[k + U + 1] + fd[k + U + 1] > .45; };
+    const farD = (x, y) => fd[y * U + x] < .12 && fd[(y + 1) * U + x + 1] < .12, farA = (x, y) => fa[y * U + x] < .12 && fa[(y + 1) * U + x + 1] < .12;
+    ownLines = { a: isoPath(fa, U, V, .3, cs / S, farD), d: isoPath(fd, U, V, .3, cs / S, farA), front: isoPath(ff, U, V, 0, cs / S, both) };
+    ownDirty = false; lastOwnDraw = performance.now();
+  }
   function loop() {
     if (!active) return;
     requestAnimationFrame(loop);
@@ -385,10 +445,40 @@ const Battle = (() => {
     const T = (x, y) => ({ x: (x - cam.x) * cam.s + Wc / 2, y: (y - cam.y) * cam.s + Hc / 2 });
     const o = T(0, 0), fw = F.w * cam.s, fh = F.h * cam.s;
     g.imageSmoothingEnabled = true;
-    g.drawImage(F.bg, o.x, o.y, fw, fh);
-    if (ownDirty) redrawOwn();
-    g.drawImage(ownCv, o.x, o.y, fw, fh);
-    g.imageSmoothingEnabled = false; g.drawImage(eCv, o.x, o.y, fw, fh); g.imageSmoothingEnabled = true;
+    // mer
+    g.fillStyle = '#9cc8ea'; g.fillRect(o.x, o.y, fw, fh);
+    // repère « champ de bataille » (coordonnées locales) et « monde »
+    const toLocal = () => g.setTransform(dpr * cam.s, 0, 0, dpr * cam.s, dpr * (Wc / 2 - cam.x * cam.s), dpr * (Hc / 2 - cam.y * cam.s));
+    const toWorldT = () => g.setTransform(dpr * cam.s, 0, 0, dpr * cam.s, dpr * (Wc / 2 - (cam.x + F.x0) * cam.s), dpr * (Hc / 2 - (cam.y + F.y0) * cam.s));
+    g.save();
+    if (F.landPath) { toWorldT(); g.clip(F.landPath, 'evenodd'); }
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = '#e9e4d2'; g.fillRect(o.x, o.y, fw, fh);
+    g.globalAlpha = .62; g.drawImage(F.bg, o.x, o.y, fw, fh); g.globalAlpha = 1;
+    if (ownDirty && performance.now() - lastOwnDraw > 200) redrawOwn();
+    if (ownCv.width) g.drawImage(ownCv, o.x, o.y, fw, fh);
+    if (ownLines) {
+      toLocal(); g.lineCap = 'round'; g.lineJoin = 'round';
+      const ca = rgbOf(sideColor('a')), cd = rgbOf(sideColor('d')), dk = (c) => `rgb(${c[0] * .55 | 0},${c[1] * .55 | 0},${c[2] * .55 | 0})`;
+      g.lineWidth = 1.6 / cam.s; g.strokeStyle = dk(ca); g.stroke(ownLines.a); g.strokeStyle = dk(cd); g.stroke(ownLines.d);
+      g.lineWidth = Math.max(2.6, Math.min(6, 4 * cam.s / 3)) / cam.s; g.strokeStyle = 'rgba(25,18,16,.92)'; g.stroke(ownLines.front);
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    // relief en symboles
+    toLocal();
+    g.fillStyle = 'rgba(46,92,52,.42)'; g.fill(F.trees);
+    g.fillStyle = 'rgba(105,92,78,.55)'; g.fill(F.mounts); g.fillStyle = 'rgba(255,255,255,.75)'; g.fill(F.snow);
+    g.restore();
+    // côtes nettes + rivières + routes (limitées au champ de bataille)
+    g.save(); g.beginPath(); g.rect(o.x, o.y, fw, fh); g.clip(); toWorldT();
+    if (F.landPath) { g.strokeStyle = 'rgba(60,90,120,.75)'; g.lineWidth = 1.3 / cam.s; g.stroke(F.landPath); }
+    if (typeof Vec !== 'undefined') Vec.drawRivers(g, F.x0, F.y0, F.x0 + F.w, F.y0 + F.h, cam.s, '#5b9bd5', { boost: 2.2, min: .8, mul: 1.5, maxMul: 5 });
+    for (const r of F.roads) {
+      const st = r.type === 'autoroute' ? ['#d8952c', '#ffd36b', 3.2] : r.type === 'rail' ? ['#555', '#888', 1.6] : r.type === 'chemin' ? ['#b9a98a', '#f4ead4', 1.3] : ['#a99f8e', '#fff', 2.2];
+      const wpx = Math.max(1.2, Math.min(8, st[2] * cam.s));
+      for (const [col, ww] of [[st[0], wpx + 1.5], [st[1], wpx]]) { g.strokeStyle = col; g.lineWidth = ww / cam.s; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath(); r.pts.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.stroke(); }
+    }
+    g.restore(); g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.strokeStyle = 'rgba(246,220,156,.5)'; g.lineWidth = 1; g.strokeRect(o.x, o.y, fw, fh);
     for (const ct of F.cities) {
       const q = T(ct.x, ct.y), ow = F.own[cellOf(ct.x, ct.y)];
@@ -427,9 +517,9 @@ const Battle = (() => {
     const left = Math.max(0, (B.endAt || 0) - Net.now());
     let ca = 0, cd = 0; for (let i = 0; i < F.own.length; i++) { if (F.own[i] === O_A && F.own0[i] !== O_A) ca++; if (F.own[i] === O_D && F.own0[i] !== O_D) cd++; }
     $('#bfTop').innerHTML = `
-      <div class="side"><div class="f">${flagSVG(A.flag)}</div><div>${esc(A.name)}<br><small class="muted">${na} unités${B.ctrl && B.ctrl.a && isOnline(B.ctrl.a) ? '' : ' · IA'} · +${ca} cases</small></div></div>
+      <div class="side"><div class="f">${flagSVG(A.flag)}</div><div>${esc(A.name)}<br><small class="muted">${na} unités${ctrlIsAI('a') ? ' · IA' : ''} · +${ca} cases</small></div></div>
       <div class="mid"><b>${esc(B.name || 'Bataille')}</b><small>${B.status === 'lobby' ? 'En préparation' : B.status === 'live' ? `⏱ ${pad(Math.floor(left / 60000))}:${pad(Math.floor(left / 1000) % 60)}` : 'Terminée'}</small></div>
-      <div class="side"><div>${esc(D.name)}<br><small class="muted">${nd} unités${B.ctrl && B.ctrl.d && isOnline(B.ctrl.d) ? '' : ' · IA'} · +${cd} cases</small></div><div class="f">${flagSVG(D.flag)}</div></div>`;
+      <div class="side"><div>${esc(D.name)}<br><small class="muted">${nd} unités${ctrlIsAI('d') ? ' · IA' : ''} · +${cd} cases</small></div><div class="f">${flagSVG(D.flag)}</div></div>`;
     renderSideCounts(us);
   }
   function renderPanels() {
@@ -448,7 +538,7 @@ const Battle = (() => {
       <button class="btn small" id="bfLeave" style="width:100%;margin-top:12px">← Retour aux guerres</button>`;
     const st = $('#bfStart'); if (st) st.onclick = async () => { await Net.patch('battles/' + id, { startReq: true }).catch(fail); checkHost(); };
     const sp = $('#bfStop'); if (sp) sp.onclick = () => confirmBox('Arrêter la bataille maintenant ? Les territoires pris seront reportés sur la carte.', () => Net.patch('battles/' + id, { endReq: true }).catch(fail));
-    $$('[data-take]').forEach(b => b.onclick = () => { mySide = b.dataset.take; Net.patch('battles/' + id + '/ctrl', { [mySide]: me.uid }).catch(fail); renderPanels(); });
+    $$('[data-take]').forEach(b => b.onclick = () => { mySide = b.dataset.take; Net.patch('battles/' + id, { ['ctrl/' + mySide]: me.uid, ['ctrlAt/' + mySide]: Net.now() }).catch(fail); renderPanels(); });
     $('#bfLeave').onclick = () => go('wars');
   }
   function renderSideCounts(us) {
