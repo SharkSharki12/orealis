@@ -39,6 +39,12 @@ jobs:
         if: steps.ver.outputs.skip == 'false'
       - run: npm run bundle
         if: steps.ver.outputs.skip == 'false'
+      - name: Créer la release (une seule, avant l'envoi des fichiers)
+        if: steps.ver.outputs.skip == 'false'
+        shell: bash
+        run: gh release create "v${{ steps.ver.outputs.version }}" --title "${{ steps.ver.outputs.version }}" --notes "Mise à jour ${{ steps.ver.outputs.version }}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Construire et publier sur GitHub Releases
         if: steps.ver.outputs.skip == 'false'
         run: npx electron-builder --win --x64 --publish always
