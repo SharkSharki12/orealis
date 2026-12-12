@@ -1,7 +1,7 @@
 {
   "name": "monde-orealis",
   "productName": "Le Monde d'Orealis",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "description": "Le Monde d'Orealis — monde RP géopolitique multijoueur",
   "main": "src/main.js",
   "author": "SharkSharki12",

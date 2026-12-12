@@ -4,7 +4,7 @@ const Timeline = (() => {
   const DAY = 864e5, YEAR = 365.25 * DAY;
   let span = 400 * DAY, center = null, drag = null, hits = [];
   const COLORS = { war: '#e0605a', peace: '#4fc28a', battle: '#ff9f43', event: '#e8be62', rp: '#b07be0', found: '#5aa2e8' };
-  const ICON = { war: '⚔', peace: '🕊', battle: '✸', event: '◆', rp: '🎭', found: '★' };
+  const ICON = { war: '⚔', peace: '☮', battle: '✸', event: '◆', rp: '♜', found: '★' };
 
   function events() {
     const out = [];
@@ -22,27 +22,48 @@ const Timeline = (() => {
     Wd = r.width; H = r.height; cv.width = Wd * dpr; cv.height = H * dpr; draw();
   }
   const xOf = (t, t0) => (t - t0) / span * Wd;
+  const MOIS_C = ['JANV', 'FÉVR', 'MARS', 'AVR', 'MAI', 'JUIN', 'JUIL', 'AOÛT', 'SEPT', 'OCT', 'NOV', 'DÉC'];
+  const defCenter = (nowT) => Math.max(nowT - span * 0.2, EPOCH_1880 + span * 0.38);
+  function medal(x, y, r, col, glyph, hot) {
+    if (hot) { const gl = g.createRadialGradient(x, y, 0, x, y, r * 2.6); gl.addColorStop(0, col + '88'); gl.addColorStop(1, col + '00'); g.fillStyle = gl; g.beginPath(); g.arc(x, y, r * 2.6, 0, 7); g.fill(); }
+    g.fillStyle = '#0b1530'; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+    g.lineWidth = 1.6; g.strokeStyle = col; g.stroke();
+    g.fillStyle = col; g.font = `700 ${r * 1.15}px Inter`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(glyph, x, y + .5);
+  }
   function draw() {
     if (!g || !Wd) return;
     const nowT = Net.gameNow();
-    const c = center ?? nowT - span * 0.25;
+    const c = center ?? defCenter(nowT);
     const t0 = c - span / 2, t1 = c + span / 2;
     g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, Wd, H);
-    const y = 28;
-    g.strokeStyle = 'rgba(232,190,98,.35)'; g.lineWidth = 1; g.beginPath(); g.moveTo(0, y + .5); g.lineTo(Wd, y + .5); g.stroke();
+    g.textBaseline = 'alphabetic';
+    const y = Math.round(H * .58);
+    const xNow = xOf(nowT, t0), xEp = xOf(EPOCH_1880, t0);
+    // avant 1880 : la nuit des temps
+    if (xEp > 0) { g.fillStyle = 'rgba(0,0,0,.28)'; g.fillRect(0, 0, Math.min(Wd, xEp), H); }
+    // passé du monde : lueur dorée qui grandit vers « maintenant »
+    const pa = Math.max(0, xEp), pb = Math.min(Wd, xNow);
+    if (pb > pa) { const gr = g.createLinearGradient(pa, 0, pb, 0); gr.addColorStop(0, 'rgba(232,190,98,0)'); gr.addColorStop(1, 'rgba(232,190,98,.16)'); g.fillStyle = gr; g.fillRect(pa, y - 9, pb - pa, 18); }
+    // ligne de temps : double filet doré
+    const base = g.createLinearGradient(0, 0, Wd, 0); base.addColorStop(0, 'rgba(232,190,98,0)'); base.addColorStop(.06, 'rgba(232,190,98,.55)'); base.addColorStop(.94, 'rgba(232,190,98,.55)'); base.addColorStop(1, 'rgba(232,190,98,0)');
+    g.strokeStyle = base; g.lineWidth = 1; g.beginPath(); g.moveTo(0, y - 1.5); g.lineTo(Wd, y - 1.5); g.moveTo(0, y + 1.5); g.lineTo(Wd, y + 1.5); g.stroke();
+    if (pb > pa) { g.strokeStyle = 'rgba(246,220,156,.9)'; g.lineWidth = 2; g.beginPath(); g.moveTo(pa, y); g.lineTo(pb, y); g.stroke(); }
     // graduations
-    const d0 = new Date(t0), stepMonths = span > 30 * YEAR ? 120 : span > 8 * YEAR ? 12 : span > 2.5 * YEAR ? 3 : span > 200 * DAY ? 1 : 0;
-    g.font = '600 10px Inter'; g.textAlign = 'left';
+    const d0 = new Date(t0), stepMonths = span > 30 * YEAR ? 120 : span > 8 * YEAR ? 12 : span > 2.5 * YEAR ? 3 : span > 70 * DAY ? 1 : 0;
+    g.textAlign = 'center';
     if (stepMonths) {
       const m = new Date(Date.UTC(d0.getUTCFullYear(), 0, 1));
-      for (let i = 0; i < 2000; i++) {
+      for (let i = 0; i < 3000; i++) {
         const t = m.getTime(); if (t > t1) break;
         if (t >= t0) {
-          const x = xOf(t, t0), isYear = m.getUTCMonth() === 0;
-          g.strokeStyle = isYear ? 'rgba(232,190,98,.6)' : 'rgba(255,255,255,.15)';
-          g.beginPath(); g.moveTo(x + .5, isYear ? y - 9 : y - 4); g.lineTo(x + .5, y + 4); g.stroke();
-          if (isYear && (stepMonths < 120 || m.getUTCFullYear() % 10 === 0)) { g.fillStyle = 'rgba(246,220,156,.85)'; g.fillText(m.getUTCFullYear(), x + 3, y + 14); }
-          else if (!isYear && stepMonths === 1) { g.fillStyle = 'rgba(255,255,255,.4)'; g.fillText(MOIS[m.getUTCMonth()].slice(0, 3), x + 3, y + 14); }
+          const x = xOf(t, t0), isYear = m.getUTCMonth() === 0, yr = m.getUTCFullYear();
+          if (isYear && (stepMonths < 120 || yr % 10 === 0)) {
+            g.fillStyle = 'rgba(246,220,156,.95)'; g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x + 4, y); g.lineTo(x, y + 5); g.lineTo(x - 4, y); g.fill();
+            g.font = '700 12px Cinzel'; g.fillStyle = yr < 1880 ? 'rgba(246,220,156,.35)' : '#f6dc9c'; g.fillText(yr, x, y - 10);
+          } else if (!isYear && stepMonths <= 3) {
+            g.strokeStyle = 'rgba(246,220,156,.35)'; g.lineWidth = 1; g.beginPath(); g.moveTo(x + .5, y - 3); g.lineTo(x + .5, y + 3); g.stroke();
+            if (stepMonths === 1 || m.getUTCMonth() % 3 === 0) { g.font = '600 8.5px Inter'; g.fillStyle = 'rgba(200,210,230,.45)'; g.fillText(MOIS_C[m.getUTCMonth()], x, y + 15); }
+          }
         }
         m.setUTCMonth(m.getUTCMonth() + (stepMonths >= 12 ? stepMonths : stepMonths));
       }
@@ -50,35 +71,42 @@ const Timeline = (() => {
       const d = new Date(Date.UTC(d0.getUTCFullYear(), d0.getUTCMonth(), d0.getUTCDate()));
       for (let i = 0; i < 400; i++) {
         const t = d.getTime(); if (t > t1) break;
-        if (t >= t0) { const x = xOf(t, t0); g.strokeStyle = d.getUTCDate() === 1 ? 'rgba(232,190,98,.6)' : 'rgba(255,255,255,.15)'; g.beginPath(); g.moveTo(x + .5, y - 5); g.lineTo(x + .5, y + 4); g.stroke(); if (span < 60 * DAY || d.getUTCDate() === 1) { g.fillStyle = 'rgba(255,255,255,.5)'; g.fillText(d.getUTCDate() + ' ' + MOIS[d.getUTCMonth()].slice(0, 3), x + 3, y + 14); } }
+        if (t >= t0) {
+          const x = xOf(t, t0), first = d.getUTCDate() === 1;
+          g.strokeStyle = first ? 'rgba(246,220,156,.7)' : 'rgba(246,220,156,.25)'; g.lineWidth = 1; g.beginPath(); g.moveTo(x + .5, y - (first ? 5 : 2)); g.lineTo(x + .5, y + (first ? 5 : 2)); g.stroke();
+          if (first) { g.font = '700 11px Cinzel'; g.fillStyle = '#f6dc9c'; g.fillText(MOIS[d.getUTCMonth()] + ' ' + d.getUTCFullYear(), x, y - 10); }
+          else if (span < 40 * DAY && d.getUTCDate() % (span < 20 * DAY ? 1 : 5) === 0) { g.font = '600 8.5px Inter'; g.fillStyle = 'rgba(200,210,230,.45)'; g.fillText(d.getUTCDate(), x, y + 15); }
+        }
         d.setUTCDate(d.getUTCDate() + 1);
       }
     }
-    // 1880
-    if (EPOCH_1880 > t0 && EPOCH_1880 < t1) { const x = xOf(EPOCH_1880, t0); g.fillStyle = 'rgba(232,190,98,.12)'; g.fillRect(0, 0, x, H); }
-    // événements
+    // événements : médaillons au-dessus de la ligne
     hits = [];
     const evs = events().sort((a, b) => a.time - b.time);
     let lastX = -99, lane = 0;
     for (const e of evs) {
       if (e.time < t0 || e.time > t1) continue;
       const x = xOf(e.time, t0);
-      lane = x - lastX < 14 ? (lane + 1) % 2 : 0; lastX = x;
-      const ey = y - 12 - lane * 0;
-      const col = COLORS[e.type] || COLORS.event;
-      g.fillStyle = col; g.strokeStyle = '#0a1328'; g.lineWidth = 2;
-      g.beginPath(); g.moveTo(x, ey - 6 - lane * 3); g.lineTo(x + 6, ey - lane * 3); g.lineTo(x, ey + 6 - lane * 3); g.lineTo(x - 6, ey - lane * 3); g.closePath(); g.stroke(); g.fill();
-      hits.push({ x, y: ey - lane * 3, e });
+      lane = x - lastX < 18 ? (lane + 1) % 2 : 0; lastX = x;
+      const ey = lane ? y + 13 : y - 13, col = COLORS[e.type] || COLORS.event;
+      g.strokeStyle = col + '99'; g.lineWidth = 1; g.beginPath(); g.moveTo(x, y); g.lineTo(x, ey); g.stroke();
+      medal(x, ey, 7, col, ICON[e.type] || '◆', e.type === 'war' || e.type === 'battle');
+      hits.push({ x, y: ey, e });
     }
-    // maintenant
-    if (nowT >= t0 && nowT <= t1) {
-      const x = xOf(nowT, t0);
-      g.strokeStyle = '#f6dc9c'; g.lineWidth = 2; g.beginPath(); g.moveTo(x, 2); g.lineTo(x, H - 2); g.stroke();
-      g.fillStyle = '#f6dc9c'; g.beginPath(); g.moveTo(x - 5, 2); g.lineTo(x + 5, 2); g.lineTo(x, 8); g.fill();
-      g.font = '700 10.5px Inter'; const lbl = fmtDate(nowT); const tw = g.measureText(lbl).width;
-      const lx = Math.min(Wd - tw - 8, x + 7);
-      g.fillStyle = 'rgba(10,19,40,.9)'; g.fillRect(lx - 3, y + 4, tw + 6, 13); g.fillStyle = '#f6dc9c'; g.fillText(lbl, lx, y + 14);
+    // maintenant : faisceau doré
+    if (xNow >= -40 && xNow <= Wd + 40) {
+      const beam = g.createLinearGradient(xNow - 14, 0, xNow + 14, 0); beam.addColorStop(0, 'rgba(246,220,156,0)'); beam.addColorStop(.5, 'rgba(246,220,156,.22)'); beam.addColorStop(1, 'rgba(246,220,156,0)');
+      g.fillStyle = beam; g.fillRect(xNow - 14, 0, 28, H);
+      g.strokeStyle = '#f6dc9c'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(xNow, 3); g.lineTo(xNow, H - 3); g.stroke();
+      g.fillStyle = '#f6dc9c'; g.beginPath(); g.moveTo(xNow, y - 6); g.lineTo(xNow + 6, y); g.lineTo(xNow, y + 6); g.lineTo(xNow - 6, y); g.fill();
+      g.font = '700 11px Cinzel'; g.textAlign = 'left'; const lbl = fmtDate(nowT); const tw = g.measureText(lbl).width;
+      const lx = Math.max(6, Math.min(Wd - tw - 16, xNow + 10)), ly = H - 7;
+      g.fillStyle = 'rgba(8,14,30,.92)'; g.strokeStyle = 'rgba(232,190,98,.55)'; g.lineWidth = 1;
+      g.beginPath(); g.roundRect(lx - 6, ly - 11, tw + 12, 15, 7); g.fill(); g.stroke();
+      g.fillStyle = '#f6dc9c'; g.fillText(lbl, lx, ly);
     }
+    // bords en fondu
+    for (const [a, b] of [[0, 30], [Wd, Wd - 30]]) { const f = g.createLinearGradient(a, 0, b, 0); f.addColorStop(0, '#070d1d'); f.addColorStop(1, 'rgba(7,13,29,0)'); g.fillStyle = f; g.fillRect(Math.min(a, b), 0, 30, H); }
   }
   function hitAt(x, y) { let best = null, bd = 10; for (const h of hits) { const d = Math.hypot(h.x - x, h.y - y); if (d < bd) { bd = d; best = h; } } return best; }
   async function add(e) {
@@ -103,7 +131,7 @@ const Timeline = (() => {
       cv = document.getElementById('tlCanvas'); g = cv.getContext('2d');
       window.addEventListener('resize', resize); setTimeout(resize, 50);
       const tip = document.getElementById('tlTip');
-      cv.addEventListener('pointerdown', e => { drag = { x: e.clientX, c: center ?? Net.gameNow() - span * 0.25, moved: false }; cv.setPointerCapture(e.pointerId); });
+      cv.addEventListener('pointerdown', e => { drag = { x: e.clientX, c: center ?? defCenter(Net.gameNow()), moved: false }; cv.setPointerCapture(e.pointerId); });
       cv.addEventListener('pointermove', e => {
         const r = cv.getBoundingClientRect();
         if (drag) { const dx = e.clientX - drag.x; if (Math.abs(dx) > 3) drag.moved = true; center = drag.c - dx / Wd * span; draw(); tip.classList.add('hidden'); return; }

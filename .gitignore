@@ -3,3 +3,4 @@ dist/
 tests/shots/
 src/renderer/firebase-bundle.js
 tests/shots2/
+tests/shots3/

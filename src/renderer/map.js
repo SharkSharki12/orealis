@@ -25,6 +25,29 @@ const MapView = (() => {
   const MAX_LIVE = 300, UNDO_BUDGET = 320 * 1024 * 1024, CHB = CH * CH * 4;
   let live = 0, useClock = 0, opQ = Promise.resolve(), undoBytes = 0;
   const queue = (fn) => (opQ = opQ.then(fn).catch(e => console.error(e)));
+  // décodage d'image robuste : file d'attente (pas des centaines en même temps), cache des blocs identiques
+  // (ex. intérieur uni de la Russie), et repli sur onload si decode() échoue
+  const imgCache = new Map(); let decActive = 0; const decWait = [];
+  function decodeOne(url) {
+    return new Promise((res) => {
+      const run = async () => {
+        decActive++;
+        let im = null;
+        for (let t = 0; t < 3 && !im; t++) {
+          const x = new Image(); x.src = url;
+          try { await x.decode(); im = x; }
+          catch { im = await new Promise(r => { if (x.complete && x.naturalWidth) return r(x); x.onload = () => r(x); x.onerror = () => r(null); setTimeout(() => r(x.naturalWidth ? x : null), 4000); }); if (!im) await new Promise(r => setTimeout(r, 150 * (t + 1))); }
+        }
+        decActive--; if (decWait.length) decWait.shift()();
+        res(im);
+      };
+      if (decActive < 12) run(); else decWait.push(run);
+    });
+  }
+  function loadImg(url) {
+    if (url.length < 6000) { let p = imgCache.get(url); if (!p) { p = decodeOne(url); imgCache.set(url, p); p.then(im => { if (!im) imgCache.delete(url); }); if (imgCache.size > 400) imgCache.delete(imgCache.keys().next().value); } return p; }
+    return decodeOne(url);
+  }
   function makeCanvas(c) {
     c.canvas = document.createElement('canvas'); c.canvas.width = c.canvas.height = CH;
     c.ctx = c.canvas.getContext('2d', { willReadFrequently: true }); live++;
@@ -46,10 +69,9 @@ const MapView = (() => {
     if (c.canvas) return Promise.resolve(c);
     if (!c.loading) {
       const src = c.blob;
-      const dec = async () => { for (let t = 0; t < 3; t++) { const im = new Image(); im.src = src; try { await im.decode(); return im; } catch { await new Promise(r => setTimeout(r, 120 * (t + 1))); } } return null; };
-      c.loading = dec().then((im) => {
+      c.loading = loadImg(src).then((im) => {
         if (!c.canvas) { makeCanvas(c); if (im) c.ctx.drawImage(im, 0, 0); else c.broken = true; }
-        if (c.blob === src) c.blob = null; else if (c.blob) { const nb = c.blob; c.blob = null; const im2 = new Image(); im2.src = nb; im2.decode().then(() => { if (c.canvas) { c.ctx.clearRect(0, 0, CH, CH); c.ctx.drawImage(im2, 0, 0); c.broken = false; refreshThumb(c.layer, c); needs = true; } }).catch(() => {}); }
+        if (c.blob === src) c.blob = null; else if (c.blob) { const nb = c.blob; c.blob = null; loadImg(nb).then((im2) => { if (im2 && c.canvas) { c.ctx.clearRect(0, 0, CH, CH); c.ctx.drawImage(im2, 0, 0); c.broken = false; refreshThumb(c.layer, c); needs = true; } }).catch(() => {}); }
         c.loading = null; needs = true; return c;
       });
     }
@@ -416,12 +438,6 @@ const MapView = (() => {
   function drawLabels() {
     ctx.save(); { const p0 = toScreen(0, 0); ctx.beginPath(); ctx.rect(p0.x, p0.y, WORLD_W * view.s, WORLD_H * view.s); ctx.clip(); }
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    for (const [name, lon, lat] of OCEANS) {
-      const side = lon < -25 ? 'am' : 'eur'; const p = toScreen(xOfLon(lon, side), yOfLat(lat, side));
-      const fs = Math.max(9, Math.min(22, 900 * view.s)); if (view.s > 0.35 || p.x < -300 || p.x > W + 300 || p.y < -50 || p.y > H + 50) continue;
-      ctx.font = `italic 500 ${fs}px Inter`; ctx.letterSpacing = (fs * .25) + 'px';
-      ctx.fillStyle = mapStyle === 'terrain' ? 'rgba(30,70,120,.75)' : 'rgba(70,120,170,.85)'; ctx.fillText(name, p.x, p.y);
-    }
     const placed = [];
     for (const l of [...countryLabels].sort((a, b) => b.size - a.size)) {
       const p = toScreen(l.x, l.y); if (p.x < -400 || p.x > W + 400 || p.y < -100 || p.y > H + 100) continue;
@@ -432,6 +448,19 @@ const MapView = (() => {
       if (placed.some(q => bx[0] < q[2] && bx[2] > q[0] && bx[1] < q[3] && bx[3] > q[1])) continue; placed.push(bx);
       ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(2.5, fs / 4); ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.strokeText(txt, p.x, p.y);
       ctx.fillStyle = darken(l.color, .45); ctx.fillText(txt, p.x, p.y);
+    }
+    // mers et océans : après les pays, plus petits de loin, sans chevaucher
+    for (const [name, lon, lat] of OCEANS) {
+      const major = name.startsWith('OCÉAN');
+      if (!major && view.s < 0.045) continue;
+      if (view.s > 0.35) continue;
+      const side = lon < -25 ? 'am' : 'eur'; const p = toScreen(xOfLon(lon, side), yOfLat(lat, side));
+      if (p.x < -300 || p.x > W + 300 || p.y < -50 || p.y > H + 50) continue;
+      const fs = Math.max(major ? 8.5 : 8, Math.min(major ? 17 : 14, (major ? 330 : 230) * view.s));
+      ctx.font = `italic 500 ${fs}px Inter`; ctx.letterSpacing = (fs * .22) + 'px';
+      const tw = ctx.measureText(name).width, bx = [p.x - tw / 2 - 6, p.y - fs * .7, p.x + tw / 2 + 6, p.y + fs * .7];
+      if (placed.some(q => bx[0] < q[2] && bx[2] > q[0] && bx[1] < q[3] && bx[3] > q[1])) continue; placed.push(bx);
+      ctx.fillStyle = mapStyle === 'terrain' ? 'rgba(30,70,120,.7)' : 'rgba(70,120,170,.8)'; ctx.fillText(name, p.x, p.y);
     }
     ctx.letterSpacing = '0px';
     ctx.restore();
@@ -703,15 +732,22 @@ const MapView = (() => {
     });
   }
   // un bloc modifié par un autre joueur arrive
-  function applyRemote(layer, key, url, force) {
+  function applyRemote(layer, key, url, force, tries = 0) {
     if (!layers[layer]) return;
     let im = null, dec = Promise.resolve();
-    if (url) { im = new Image(); im.src = url; dec = im.decode().catch(() => { im = null; }); }
+    if (url) dec = loadImg(url).then(x => { im = x; });
     dec.then(() => queue(async () => {
       const [cx, cy] = key.split('_').map(Number);
       if (!url) { const c = layers[layer].chunks.get(key); if (c) removeChunk(layer, c); needs = true; return; }
-      if (!im) return;
       let c = layers[layer].chunks.get(key);
+      if (!im) {
+        // image illisible pour l'instant : on garde quand même la donnée, elle sera relue au zoom
+        console.warn('bloc non décodé', layer, key);
+        if (!c) { const thumb = document.createElement('canvas'); thumb.width = thumb.height = TS; c = { key, cx, cy, layer, canvas: null, ctx: null, blob: url, thumb, tctx: thumb.getContext('2d'), last: 0 }; layers[layer].chunks.set(key, c); }
+        else if (!c.canvas) c.blob = url;
+        if (tries < 6) setTimeout(() => applyRemote(layer, key, url, force, tries + 1), 1500 * (tries + 1) + Math.random() * 1500);
+        return;
+      }
       if (!c) {
         const thumb = document.createElement('canvas'); thumb.width = thumb.height = TS;
         c = { key, cx, cy, layer, canvas: null, ctx: null, blob: url, thumb, tctx: thumb.getContext('2d'), last: 0 };

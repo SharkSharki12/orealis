@@ -90,7 +90,8 @@ function tick() {
   if (mc) {
     const lt = t + (mc.utcOffset || 0) * 3600000;
     const sameDay = new Date(lt).getUTCDate() === new Date(t).getUTCDate();
-    $('#clockLocal').innerHTML = `Heure de <b>${esc(mc.name)}</b> : <b>${fmtTime(lt)}</b> <span class="tag">${fmtOffset(mc.utcOffset || 0)}</span>${sameDay ? '' : ' · ' + fmtDate(lt)}`;
+    const tzs = tzList(mc);
+    $('#clockLocal').innerHTML = `Heure de <b>${esc(mc.name)}</b> : <b>${fmtTime(lt)}</b> <span class="tag">${fmtOffset(mc.utcOffset || 0)}</span>${tzs.length > 1 ? ` <span class="tag tz-more" title="${tzs.slice(1).map(o => fmtOffset(o) + ' : ' + fmtTime(t + o * 3600000, false)).join(' · ')}">+${tzs.length - 1} fuseau${tzs.length > 2 ? 'x' : ''}</span>` : ''}${sameDay ? '' : ' · ' + fmtDate(lt)}`;
   } else if (isAdmin()) $('#clockLocal').innerHTML = 'Mode <b>administrateur</b> · aucun pays';
   else $('#clockLocal').textContent = "Connecte-toi pour voir l'heure de ton pays";
   if (currentPage === 'admin' && adminTab === 'time') { const el = $('#adm-now'); if (el) el.innerHTML = `${fmtDate(t, true)}<br>${fmtTime(t)} UTC+0`; }
@@ -180,7 +181,7 @@ function applySession() {
     const c = myCountry();
     $('#userName').textContent = c ? c.name : me.username;
     $('#userRole').textContent = isAdmin() ? 'Administrateur' : me.role === 'none' ? 'Compte désactivé' : 'Pays · ' + me.username;
-    $('#userFlag').innerHTML = c ? flagSVG(c.flag) : `<img src="icon.png" style="object-fit:contain;background:#0b1328">`;
+    $('#userFlag').innerHTML = c ? flagSVG(c.flag) : `<img src="icons/${isAdmin() ? 'crown' : 'flag'}.png" style="object-fit:contain;background:#0b1328;padding:2px">`;
   }
   $('#heroLogin').textContent = me ? (isAdmin() ? "Ouvrir l'administration" : 'Gérer mon pays') : 'Rejoindre le monde';
   if (isAdmin()) MapView.setPerms({ paint: true, layers: ['terrain', 'political', 'build'], lockColor: null });
@@ -283,8 +284,8 @@ function confirmBox(text, onYes, danger = true) {
 function renderHome() {
   const players = users().filter(u => u.role === 'player' && !u.disabled).length;
   const wars = list(W.wars).filter(w => w.status === 'active').length;
-  $('#homeStats').innerHTML = [[countries().length, 'Nations'], [players, 'Joueurs'], [new Date(now()).getUTCFullYear(), 'Année'], [wars, 'Guerres en cours']]
-    .map(([v, l]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join('');
+  $('#homeStats').innerHTML = [[countries().length, 'Nations', 'nations'], [players, 'Joueurs', 'people'], [new Date(now()).getUTCFullYear(), 'Année', 'calendar'], [wars, 'Guerres en cours', 'wars']]
+    .map(([v, l, ic]) => `<div class="stat"><img class="stat-ic" src="icons/${ic}.png" alt=""><b>${v}</b><span>${l}</span></div>`).join('');
   const news = list(W.news).sort((a, b) => b.time - a.time).slice(0, 4);
   $('#homeNews').innerHTML = news.length ? news.map(n => { const c = country(n.author); return `<div class="item"><div class="date">${fmtShortDate(n.time)}</div><div><div class="t">${esc(n.title)}</div><div class="s">${c ? esc(c.name) : 'Communiqué officiel'}</div></div></div>`; }).join('') : '<div class="empty">Aucune dépêche pour l\'instant.</div>';
   const cs = countries();
@@ -308,7 +309,7 @@ function renderNations() {
           <div><span>Capitale</span><br>${esc(c.capital || '—')}</div>
           <div><span>Régime</span><br>${esc(c.government)}</div>
           <div><span>Population</span><br>${fmtNum(c.population)}</div>
-          <div><span>Fuseau</span><br>${fmtOffset(c.utcOffset || 0)}</div>
+          <div><span>Fuseau${tzList(c).length > 1 ? 'x' : ''}</span><br>${tzLabel(c)}</div>
         </div>
       </div>
     </div>`; }).join('') : '<div class="empty" style="grid-column:1/-1">Aucune nation trouvée.</div>';
@@ -329,7 +330,7 @@ function openCountryDetail(id) {
         <h2 style="font-size:30px">${esc(c.name)}</h2>
         <div class="sub" style="margin-bottom:10px">${esc(c.official)}</div>
         ${c.motto ? `<div style="font-family:Cinzel;color:var(--gold2);margin-bottom:10px">« ${esc(c.motto)} »</div>` : ''}
-        <div class="muted small">Heure locale : <b style="color:var(--text)">${fmtTime(lt, false)}</b> (${fmtOffset(c.utcOffset || 0)}) · ${fmtDate(lt)}</div>
+        <div class="muted small">Heure locale : ${tzList(c).map((o, i) => `<b style="color:var(--text)">${fmtTime(now() + o * 3600000, false)}</b> (${fmtOffset(o)}${i === 0 && tzList(c).length > 1 ? ', capitale' : ''})`).join(' · ')} · ${fmtDate(lt)}</div>
         <div class="muted small">Joueur : <b style="color:var(--text)">${acc ? esc(acc.username) + (isOnline(acc.uid) ? ' <span style="color:var(--green)">● en ligne</span>' : '') : '—'}</b></div>
       </div>
     </div>
@@ -436,7 +437,7 @@ function renderEditor(root, c, adminMode) {
       <div class="kpi"><b>${fmtNum(revenue)} M</b><span>Recettes / an</span></div>
       <div class="kpi"><b>${fmtNum(pc)}</b><span>PIB / habitant</span></div>
       <div class="kpi"><b>${fmtNum(power)}</b><span>Puissance militaire</span></div>
-      <div class="kpi"><b>${fmtTime(lt, false)}</b><span>Heure · ${fmtOffset(draft.utcOffset)}</span></div>
+      <div class="kpi"><b>${fmtTime(lt, false)}</b><span>Heure · ${tzLabel(draft)}</span></div>
       <div class="kpi" style="grid-column:1/-1"><span>Stabilité ${draft.stability} %</span><div class="meter"><i style="width:${draft.stability}%"></i></div><span style="margin-top:8px;display:block">Soutien populaire ${draft.approval} %</span><div class="meter"><i style="width:${draft.approval}%"></i></div></div>`;
   };
   const F = (k, label, type = 'text', extra = '') => {
@@ -446,12 +447,14 @@ function renderEditor(root, c, adminMode) {
     return `<div class="field"><label>${label}</label><input data-k="${k}" type="${type}" value="${esc(v)}" ${extra}></div>`;
   };
   const SL = (k, label, min, max, unit = '%') => `<div class="slider-row"><label>${label}</label><input type="range" data-k="${k}" min="${min}" max="${max}" value="${getPath(draft, k)}"><output data-o="${k}">${getPath(draft, k)}${unit}</output></div>`;
-  const tzOpts = []; for (let o = -12; o <= 14; o += 0.5) tzOpts.push(o);
+  const tzOpts = []; for (let o = -12; o <= 14; o++) tzOpts.push(o); tzOpts.push(-3.5, 3.5, 4.5, 5.5, 5.75, 6.5, 9.5); tzOpts.sort((a, b) => a - b);
   const body = () => {
     const b = $('#edBody', root);
     if (editorTab === 'identity') b.innerHTML = `<div class="card"><h3>Identité de la nation</h3>
       <div class="grid2">${F('name', 'Nom court')}${F('official', 'Nom officiel')}${F('capital', 'Capitale')}${F('demonym', 'Gentilé (habitants)')}${F('motto', 'Devise')}${F('anthem', 'Hymne national')}${F('founded', 'Année de fondation')}
-      <div class="field"><label>Fuseau horaire du pays</label><select data-k="utcOffset" data-num>${tzOpts.map(o => `<option value="${o}" ${o == draft.utcOffset ? 'selected' : ''}>${fmtOffset(o)}</option>`).join('')}</select></div></div>
+      </div>
+      <div class="field"><label>Fuseaux horaires du pays <span class="muted small" style="text-transform:none;letter-spacing:0">— clique pour en ajouter ou en retirer (un ou plusieurs) · ★ = fuseau principal, celui de la capitale</span></label>
+      <div class="tz-chips" id="tzChips"></div></div>
       <div class="color-row"><div class="field"><label>Couleur sur la carte</label><input type="color" data-k="color" value="${draft.color}" ${adminMode ? '' : 'disabled'}></div>
       <p class="muted small" style="align-self:flex-end;max-width:420px">${adminMode ? 'Couleur du territoire sur la carte politique (repeins les frontières si tu la changes).' : "La couleur du territoire est fixée par l'administrateur."}</p></div></div>`;
     if (editorTab === 'flag') b.innerHTML = `<div class="card"><h3>Motif du drapeau</h3>
@@ -496,6 +499,22 @@ function renderEditor(root, c, adminMode) {
         preview();
       });
     });
+    const tzc = $('#tzChips', b);
+    if (tzc) {
+      const draw = () => {
+        const sel = tzList(draft);
+        tzc.innerHTML = tzOpts.map(o => { const on = sel.includes(o), main = o === sel[0]; return `<button class="tzc ${on ? 'on' : ''} ${main ? 'main' : ''}" data-tz="${o}" title="${fmtOffset(o)} — ${fmtTime(now() + o * 3600000, false)}">${on ? `<i data-main="${o}" title="Fuseau principal">${main ? '★' : '☆'}</i>` : ''}${fmtOffset(o).replace('UTC', '')}</button>`; }).join('');
+        $$('[data-tz]', tzc).forEach(btn => btn.onclick = (e) => {
+          const o = parseFloat(btn.dataset.tz); let l = tzList(draft);
+          if (e.target.dataset.main !== undefined) { draft.utcOffset = o; }
+          else if (l.includes(o)) { if (l.length === 1) return toast('Il faut au moins un fuseau.', 'bad'); l = l.filter(x => x !== o); if (draft.utcOffset === o) draft.utcOffset = l[0]; draft.timezones = l; }
+          else { draft.timezones = [...l, o].sort((a, b) => a - b); }
+          if (!draft.timezones) draft.timezones = tzList(draft);
+          editorDirty = true; draw(); preview();
+        });
+      };
+      draw();
+    }
     $$('[data-pat]', b).forEach(el => el.onclick = () => { draft.flag.pattern = el.dataset.pat; draft.flag.image = ''; editorDirty = true; body(); preview(); });
     $$('[data-emb]', b).forEach(el => el.onclick = () => { draft.flag.emblem = el.dataset.emb; editorDirty = true; $$('[data-emb]', b).forEach(x => x.classList.toggle('active', x === el)); preview(); });
     const up = $('#flagUp', b); if (up) { up.onclick = () => $('#flagFile', b).click(); $('#flagFile', b).onchange = e => { const f = e.target.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => resizeImage(r.result, 450, 300).then(url => { draft.flag.image = url; editorDirty = true; body(); preview(); }); r.readAsDataURL(f); }; }
@@ -556,7 +575,7 @@ function renderAdmin() {
         ${countries().length ? `<table class="tbl"><tr><th>Nation</th><th>Régime</th><th>Population</th><th>Fuseau</th><th>Joueur</th><th></th></tr>
         ${countries().map(c => { const a = users().find(x => x.countryId === c.id && !x.disabled); return `<tr>
           <td><span class="tf">${flagSVG(c.flag)}</span><b>${esc(c.name)}</b> <span class="dot" style="background:${c.color};margin-left:6px"></span></td>
-          <td class="muted">${esc(c.government)}</td><td>${fmtNum(c.population)}</td><td>${fmtOffset(c.utcOffset || 0)}</td><td>${a ? esc(a.username) : '<span class="muted">libre</span>'}</td>
+          <td class="muted">${esc(c.government)}</td><td>${fmtNum(c.population)}</td><td>${tzLabel(c)}</td><td>${a ? esc(a.username) : '<span class="muted">libre</span>'}</td>
           <td style="text-align:right"><button class="btn small" data-editc="${c.id}">✏️ Modifier</button> <button class="btn small danger" data-delc="${c.id}">Supprimer</button></td></tr>`; }).join('')}</table>` : '<div class="empty">Aucun pays.</div>'}
         <button class="btn" id="ncOnly" style="margin-top:14px">➕ Créer un pays sans joueur (PNJ)</button></div>`;
     const syncMode = () => { const isP = $('#naRole').value === 'player'; $('#naCountryBox').classList.toggle('hidden', !isP); const nw = $('#naMode').value === 'new'; $('#naNameF').classList.toggle('hidden', !nw); $('#naColF').classList.toggle('hidden', !nw); };
@@ -702,7 +721,8 @@ function bindMap() {
   MapView.on('synced', (left) => { const s = $('#syncState'); s.className = 'sync ' + (left ? 'busy' : 'ok'); s.textContent = left ? '● Envoi…' : '● Synchronisé'; });
   MapView.on('hover', (w, s) => {
     const inside = w.x >= 0 && w.y >= 0 && w.x <= WORLD_W && w.y <= WORLD_H;
-    const lat = latOfY(w.y, w.x), lon = lonOfX(w.x), tz = tzOfX(w.x);
+    const hc = inside ? countryByColor(MapView.politicalAt(w.x, w.y)) : null;
+    const lat = latOfY(w.y, w.x), lon = lonOfX(w.x), tz = hc ? tzAt(hc, w.x) : tzOfX(w.x);
     $('#hudCoords').textContent = inside ? `x ${fmtNum(w.x)} · y ${fmtNum(w.y)}` : 'hors carte';
     $('#hudLatLon').textContent = `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(2)}°${lon >= 0 ? 'E' : 'O'}`;
     $('#hudTz').textContent = fmtOffset(tz);
@@ -744,6 +764,10 @@ function roadCheck(a, b) {
   if (a) { const L = Math.hypot(b.x - a.x, b.y - a.y), n = Math.min(80, Math.ceil(L / 6)); for (let i = 1; i < n; i++) { e = roadPointErr({ x: a.x + (b.x - a.x) * i / n, y: a.y + (b.y - a.y) * i / n }); if (e) return e.replace('construire', 'faire passer') ; } }
   return null;
 }
+// fuseaux horaires d'un pays : un ou plusieurs (le premier / utcOffset = principal)
+function tzList(c) { if (!c) return [0]; const l = Array.isArray(c.timezones) && c.timezones.length ? c.timezones.map(Number) : [c.utcOffset || 0]; const main = c.utcOffset ?? l[0]; return [main, ...l.filter(o => o !== main)]; }
+function tzLabel(c) { const l = tzList(c); if (l.length === 1) return fmtOffset(l[0]); const s = [...l].sort((a, b) => a - b); return fmtOffset(s[0]) + ' → ' + fmtOffset(s[s.length - 1]) + ` (${l.length})`; }
+function tzAt(c, x) { const l = tzList(c); if (l.length === 1) return l[0]; const g = tzOfX(x); return l.reduce((b, o) => Math.abs(o - g) < Math.abs(b - g) ? o : b, l[0]); }
 function countryByColor(hex) {
   if (!hex) return null;
   const a = rgbOf(hex); let best = null, bd = 700;
@@ -786,7 +810,7 @@ function showInfo(info) {
   const el = $('#mapInfo'); el.classList.remove('hidden');
   const c = countryByColor(info.political);
   const t = info.terrain ? nearestTerrain(info.terrain) : null;
-  const tz = c ? (c.utcOffset || 0) : tzOfX(info.x);
+  const tz = c ? tzAt(c, info.x) : tzOfX(info.x);
   const lat = latOfY(info.y, info.x), lon = lonOfX(info.x);
   const unclaimed = info.political && !c;
   el.innerHTML = `

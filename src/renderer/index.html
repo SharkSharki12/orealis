@@ -14,16 +14,16 @@
     <div class="clock-local" id="clockLocal">Connecte-toi pour voir l'heure de ton pays</div>
   </div>
   <nav id="nav">
-    <button data-page="home" class="active">Accueil</button>
-    <button data-page="map">Carte du monde</button>
-    <button data-page="nations">Nations</button>
-    <button data-page="news">Journal</button>
-    <button data-page="wars">Guerres <span id="warCount" class="nav-badge hidden"></span></button>
-    <button data-page="mycountry" class="need-player hidden">Mon pays</button>
-    <button data-page="admin" class="need-admin hidden">Administration</button>
+    <button data-page="home" class="active"><img class="ic" src="icons/home.png" alt="">Accueil</button>
+    <button data-page="map"><img class="ic" src="icons/map.png" alt="">Carte du monde</button>
+    <button data-page="nations"><img class="ic" src="icons/nations.png" alt="">Nations</button>
+    <button data-page="news"><img class="ic" src="icons/journal.png" alt="">Journal</button>
+    <button data-page="wars"><img class="ic" src="icons/wars.png" alt="">Guerres <span id="warCount" class="nav-badge hidden"></span></button>
+    <button data-page="mycountry" class="need-player hidden"><img class="ic" src="icons/flag.png" alt="">Mon pays</button>
+    <button data-page="admin" class="need-admin hidden"><img class="ic" src="icons/admin.png" alt="">Administration</button>
   </nav>
   <div id="account">
-    <div id="onlineChip" class="online-chip" title="Joueurs en ligne"><i></i><span id="onlineCount">0</span></div><div id="onlinePop" class="online-pop glass hidden"></div>
+    <div id="onlineChip" class="online-chip" title="Joueurs en ligne"><img class="ic" src="icons/people.png" alt=""><i></i><span id="onlineCount">0</span></div><div id="onlinePop" class="online-pop glass hidden"></div>
     <button id="loginBtn" class="btn gold">Se connecter</button>
     <div id="userChip" class="hidden">
       <div id="userFlag" class="chip-flag"></div>
@@ -33,9 +33,9 @@
   </div>
 </header>
 <div id="timeline">
-  <div class="tl-label">FRISE</div>
+  <div class="tl-label"><img src="icons/calendar.png" alt="">CHRONIQUE</div>
   <canvas id="tlCanvas"></canvas>
-  <div class="tl-tools"><button id="tlZoomOut" title="Dézoomer">－</button><button id="tlZoomIn" title="Zoomer">＋</button><button id="tlAdd" class="need-admin hidden" title="Ajouter un événement">＋ Événement</button></div>
+  <div class="tl-tools"><button id="tlZoomOut" title="Voir plus large">－</button><button id="tlZoomIn" title="Voir plus précis">＋</button><button id="tlAdd" class="need-admin hidden" title="Ajouter un événement">＋ Événement</button></div>
   <div id="tlTip" class="hidden"></div>
 </div>
 <div id="updateBar" class="hidden"></div>
@@ -51,7 +51,7 @@
         <h1>Le Monde<br><span>d'Orealis</span></h1>
         <p class="lead">Fonde ta nation, trace tes frontières, gouverne ton peuple et écris l'Histoire — à partir du <b>1er janvier 1880</b>.</p>
         <div class="hero-cta">
-          <button class="btn gold big" data-goto="map">Explorer la carte</button>
+          <button class="btn gold big" data-goto="map"><img class="ic" src="icons/compass.png" alt="">Explorer la carte</button>
           <button class="btn ghost big" id="heroLogin">Rejoindre le monde</button>
         </div>
         <div class="stats" id="homeStats"></div>
@@ -60,11 +60,11 @@
     </div>
     <div class="home-lower">
       <div class="panel">
-        <div class="panel-head"><h3>Dernières dépêches</h3><button class="link" data-goto="news">Tout le journal →</button></div>
+        <div class="panel-head"><h3><img class="ic" src="icons/mail.png" alt="">Dernières dépêches</h3><button class="link" data-goto="news">Tout le journal →</button></div>
         <div id="homeNews" class="news-mini"></div>
       </div>
       <div class="panel">
-        <div class="panel-head"><h3>Nations du monde</h3><button class="link" data-goto="nations">Toutes les nations →</button></div>
+        <div class="panel-head"><h3><img class="ic" src="icons/nations.png" alt="">Nations du monde</h3><button class="link" data-goto="nations">Toutes les nations →</button></div>
         <div id="homeNations" class="nation-strip"></div>
       </div>
     </div>
@@ -75,9 +75,9 @@
     <canvas id="mapCanvas"></canvas>
     <canvas id="mapGlobe" class="hidden"></canvas>
     <div id="styleSwitch" class="glass">
-      <button data-style="light" class="active">🗺️ Carte</button>
-      <button data-style="terrain">⛰️ Terrain</button>
-      <button data-style="globe">🌍 Globe</button>
+      <button data-style="light" class="active"><img class="ic" src="icons/compass.png" alt="">Carte</button>
+      <button data-style="terrain"><img class="ic" src="icons/map.png" alt="">Terrain</button>
+      <button data-style="globe"><img class="ic" src="icons/globe.png" alt="">Globe</button>
     </div>
     <aside id="mapTools" class="glass">
       <div class="tool-group">
@@ -93,7 +93,7 @@
           <button data-tool="marker" title="Ville / lieu (V)">📍<span>Lieu</span></button>
           <button data-tool="text" title="Texte (T)">🔤<span>Texte</span></button>
           <button data-tool="picker" title="Pipette (P)">💧<span>Pipette</span></button>
-          <button data-tool="fit" title="Vue d'ensemble">🌍<span>Monde</span></button>
+          <button data-tool="fit" title="Vue d'ensemble"><img class="ic" src="icons/globe.png" alt=""><span>Monde</span></button>
         </div>
       </div>
       <div class="tool-group" id="layerGroup">
@@ -167,7 +167,7 @@
   <!-- NATIONS -->
   <section id="page-nations" class="page scroll">
     <div class="page-head">
-      <div><div class="eyebrow">Atlas diplomatique</div><h2>Les nations d'Orealis</h2></div>
+      <div class="ph-title"><img class="ph-ic" src="icons/nations.png" alt=""><div><div class="eyebrow">Atlas diplomatique</div><h2>Les nations d'Orealis</h2></div></div>
       <input id="nationSearch" class="search" placeholder="Rechercher une nation…">
     </div>
     <div id="nationGrid" class="nation-grid"></div>
@@ -176,7 +176,7 @@
   <!-- JOURNAL -->
   <section id="page-news" class="page scroll">
     <div class="page-head">
-      <div><div class="eyebrow">La Gazette d'Orealis</div><h2>Journal du monde</h2></div>
+      <div class="ph-title"><img class="ph-ic" src="icons/journal.png" alt=""><div><div class="eyebrow">La Gazette d'Orealis</div><h2>Journal du monde</h2></div></div>
       <button class="btn gold need-auth hidden" id="newNewsBtn">✒️ Publier un communiqué</button>
     </div>
     <div id="newsList" class="news-list"></div>
@@ -185,7 +185,7 @@
   <!-- GUERRES -->
   <section id="page-wars" class="page scroll">
     <div class="page-head">
-      <div><div class="eyebrow">Conflits armés</div><h2>Guerres & batailles</h2></div>
+      <div class="ph-title"><img class="ph-ic" src="icons/wars.png" alt=""><div><div class="eyebrow">Conflits armés</div><h2>Guerres & batailles</h2></div></div>
       <button class="btn danger need-auth hidden" id="declareWarBtn">⚔️ Déclarer la guerre</button>
     </div>
     <div id="warsBody"></div>
@@ -208,7 +208,7 @@
   <!-- ADMIN -->
   <section id="page-admin" class="page scroll">
     <div class="page-head">
-      <div><div class="eyebrow">Maître du monde</div><h2>Administration</h2></div>
+      <div class="ph-title"><img class="ph-ic" src="icons/admin.png" alt=""><div><div class="eyebrow">Maître du monde</div><h2>Administration</h2></div></div>
     </div>
     <div class="tabs" id="adminTabs">
       <button data-tab="accounts" class="active">👥 Comptes & pays</button>
