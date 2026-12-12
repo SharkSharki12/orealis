@@ -10,8 +10,8 @@ Monde RP géopolitique multijoueur (Electron + Firebase), à partir du 1er janvi
 
 ## Publier une nouvelle version
 1. Augmenter `version` dans `package.json` (ex. 2.0.1).
-2. `git tag v2.0.1 && git push --tags`
-3. GitHub Actions construit l'installeur Windows et le publie ; les apps installées se mettent à jour toutes seules.
+2. Envoyer sur la branche `main`.
+3. GitHub Actions construit l'installeur Windows et publie la release `v2.0.1` ; les apps installées se mettent à jour toutes seules.
 
 ## Développement
 ```

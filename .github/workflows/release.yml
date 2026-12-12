@@ -1,8 +1,10 @@
 name: Publier une version Windows
 
+# À chaque envoi sur main : si la version de package.json n'est pas encore publiée,
+# l'installeur Windows est construit et publié dans les Releases (les apps se mettent à jour seules).
 on:
   push:
-    tags: ['v*']
+    branches: [main]
   workflow_dispatch:
 
 permissions:
