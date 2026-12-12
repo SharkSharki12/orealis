@@ -30,7 +30,7 @@ const Net = (() => {
   const now = () => Date.now() + offset;
 
   // ---------- état du monde partagé ----------
-  const W = { meta: null, world: null, users: {}, countries: {}, news: {}, markers: {}, timeline: {}, wars: {}, battles: {}, presence: {}, log: {} };
+  const W = { meta: null, world: null, users: {}, countries: {}, news: {}, markers: {}, roads: {}, timeline: {}, wars: {}, battles: {}, presence: {}, log: {} };
   const subs = [];
   function watch(path, key, transform) {
     const r = R(path);
@@ -45,6 +45,7 @@ const Net = (() => {
     watch('countries', 'countries');
     watch('news', 'news');
     watch('markers', 'markers');
+    watch('roads', 'roads');
     watch('timeline', 'timeline');
     watch('wars', 'wars');
     watch('battles', 'battles');

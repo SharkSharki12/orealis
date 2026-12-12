@@ -28,7 +28,8 @@ function errText(e) {
 // ---------------- Démarrage ----------------
 let booted = false;
 (async function boot() {
-  Globe.init(); Globe.start();
+  await Promise.resolve();   // laisse finir le chargement du script (HomeGlobe, MapGlobe…)
+  HomeGlobe.init(); HomeGlobe.start();
   MapView.init($('#mapCanvas'), $('#minimap'));
   bindMap(); bindUI(); Timeline.init();
   MapView.loadBase();
@@ -55,6 +56,9 @@ function finishBoot() {
 let renderTimer = null;
 function onData(key) {
   if (key === 'meta' && W.meta === null && booted && !me) openSetup();
+  if (key === 'meta' && W.meta && W.meta.seeded && W.meta.seededV !== 2 && isAdmin() && !onData.asked) { onData.asked = true; setTimeout(() => confirmBox('Une <b>nouvelle carte de 1880</b> (côtes réelles, frontières recalées) est disponible. La charger pour tout le monde ? Les frontières peintes depuis seront remplacées.', seedPolitical, false), 1500); }
+  if (key === 'roads') MapView.refresh();
+  if (key === 'countries') { MapView.scheduleLabels(); MapGlobe.dirty(); HomeGlobe.dirty(); }
   if (['markers', 'countries'].includes(key)) MapView.refresh();
   if (['timeline', 'wars', 'battles', 'news'].includes(key)) Timeline.draw();
   if (key === 'presence') renderOnline();
@@ -109,7 +113,8 @@ function go(page) {
   currentPage = page;
   $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.page === page));
   $$('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + page));
-  if (page === 'home') Globe.start(); else Globe.stop();
+  if (page === 'home') HomeGlobe.start(); else HomeGlobe.stop();
+  if (page !== 'map') MapGlobe.hide();
   if (page === 'map') requestAnimationFrame(() => { MapView.resize(); MapView.refresh(); });
   renderPage(page);
 }
@@ -137,14 +142,14 @@ function bindUI() {
   $$('#adminTabs button').forEach(b => b.onclick = () => { adminTab = b.dataset.tab; editorDirty = false; $$('#adminTabs button').forEach(x => x.classList.toggle('active', x === b)); renderAdmin(); });
   window.addEventListener('keydown', e => {
     if (e.target.matches('input, textarea, select')) return;
-    if (e.key === 'Escape') { closeModal(); MapView.cancelPoly(); War.cancelZone(); }
+    if (e.key === 'Escape') { closeModal(); MapView.cancelPoly(); MapView.cancelRoad(); War.cancelZone(); cancelColorPick(); }
     if (currentPage !== 'map') return;
     const k = e.key.toLowerCase();
     if (e.ctrlKey && k === 'z') { e.preventDefault(); MapView.undo(); }
     else if (e.ctrlKey && (k === 'y' || (e.shiftKey && k === 'z'))) { e.preventDefault(); MapView.redo(); }
     else if (!e.ctrlKey) {
-      const map = { h: 'pan', i: 'info', b: 'brush', l: 'line', g: 'poly', e: 'eraser', v: 'marker', t: 'text', p: 'picker' };
-      if (e.key === 'Enter') { if (War.zoneActive()) War.finishZone(); else MapView.finishPoly(); }
+      const map = { h: 'pan', i: 'info', b: 'brush', l: 'line', g: 'poly', r: 'road', e: 'eraser', v: 'marker', t: 'text', p: 'picker' };
+      if (e.key === 'Enter') { if (MapView.roadActive()) MapView.finishRoad(); else MapView.finishPoly(); }
       if (map[k]) selectTool(map[k]);
       if (k === '+' || k === '=') MapView.zoomBy(1.4);
       if (k === '-') MapView.zoomBy(1 / 1.4);
@@ -198,6 +203,8 @@ function openSetup() {
 async function seedPolitical() {
   if (!window.orealis) return toast("Disponible dans l'application", 'bad');
   const items = await window.orealis.initialPolitical();
+  const keep = new Set(items.map(i => i.key));
+  for (const k of MapView.chunksOf('political').keys()) if (!keep.has(k)) items.push({ key: k, data: null });
   const m = modal(`<h2>Carte politique de 1880</h2><div class="sub">Envoi des frontières sur le serveur…</div><div class="meter"><i id="seedBar" style="width:0%"></i></div><p class="muted small" id="seedTxt"></p>`);
   let done = 0;
   for (let i = 0; i < items.length; i += 8) {
@@ -207,7 +214,7 @@ async function seedPolitical() {
     const tx = $('#seedTxt', m); if (tx) tx.textContent = `${done} / ${items.length} blocs`;
   }
   for (const it of items) MapView.applyRemote('political', it.key, it.data);
-  await Net.patch('meta', { seeded: true });
+  await Net.patch('meta', { seeded: true, seededV: 2 });
   Net.log('Carte politique initiale chargée');
   closeModal(); toast('Carte de 1880 chargée pour tout le monde ✔');
 }
@@ -519,7 +526,7 @@ function renderAdmin() {
         <div class="grid3" id="naCountryBox">
           <div class="field"><label>Pays</label><select id="naMode"><option value="new">Créer un nouveau pays</option>${unassigned.map(c => `<option value="${c.id}">Lier à : ${esc(c.name)}</option>`).join('')}</select></div>
           <div class="field" id="naNameF"><label>Nom du nouveau pays</label><input id="naName"></div>
-          <div class="field" id="naColF"><label>Couleur sur la carte</label><input type="color" id="naColor" value="${free[0] || '#c0392b'}"></div>
+          <div class="field" id="naColF"><label>Couleur sur la carte</label><div class="row"><input type="color" id="naColor" value="${pendingColor || free[0] || '#c0392b'}"><button class="btn small" id="naPick" title="Clique sur un territoire de la carte">🎯 Choisir sur la carte</button></div></div>
         </div>
         <button class="btn gold" id="naGo">Créer le compte</button>
       </div>
@@ -543,6 +550,8 @@ function renderAdmin() {
         <button class="btn" id="ncOnly" style="margin-top:14px">➕ Créer un pays sans joueur (PNJ)</button></div>`;
     const syncMode = () => { const isP = $('#naRole').value === 'player'; $('#naCountryBox').classList.toggle('hidden', !isP); const nw = $('#naMode').value === 'new'; $('#naNameF').classList.toggle('hidden', !nw); $('#naColF').classList.toggle('hidden', !nw); };
     $('#naRole').onchange = syncMode; $('#naMode').onchange = syncMode; syncMode();
+    if (pendingForm) { $('#naUser').value = pendingForm.u || ''; $('#naPwd').value = pendingForm.p || ''; $('#naName').value = pendingForm.n || ''; pendingForm = null; }
+    $('#naPick').onclick = (e) => { e.preventDefault(); pendingForm = { u: $('#naUser').value, p: $('#naPwd').value, n: $('#naName').value }; pickColorOnMap(col => { pendingColor = col; go('admin'); }); };
     $('#naGo').onclick = async () => {
       const u = $('#naUser').value.trim(), p = $('#naPwd').value, role = $('#naRole').value;
       if (!u || p.length < 6) return toast('Identifiant et mot de passe (6 caractères min.) requis', 'bad');
@@ -640,6 +649,9 @@ function openAdminCountry(id) { go('admin'); renderEditor($('#adminBody'), count
 function brushFromSlider(v) { return Math.round(Math.pow(2, v / 100 * Math.log2(3000))); }
 function setBrushSlider(v) { v = Math.max(0, Math.min(100, v)); $('#brushSize').value = v; const px = brushFromSlider(v); MapView.setBrush(px); $('#brushVal').textContent = fmtNum(px) + ' px'; }
 function selectTool(t) {
+  if (t !== 'road') MapView.cancelRoad();
+  $('#roadGroup').classList.toggle('hidden', t !== 'road');
+  $('#paletteGroup').classList.toggle('hidden', t === 'road');
   if (t === 'fit') return MapView.fit();
   const btn = $(`#toolButtons [data-tool="${t}"]`); if (!btn || btn.disabled) return;
   MapView.setTool(t); $$('#toolButtons button').forEach(b => b.classList.toggle('active', b === btn));
@@ -652,6 +664,15 @@ function bindMap() {
   $('#brushOpacity').oninput = e => { MapView.setOpacity(e.target.value / 100); $('#opacityVal').textContent = e.target.value + ' %'; };
   $('#brushSoft').onchange = e => MapView.setSoft(e.target.checked);
   $('#polAlpha').oninput = e => { MapView.setPolAlpha(e.target.value / 100); $('#polAlphaVal').textContent = e.target.value + ' %'; };
+  MapView.setPolAlpha(.72);
+  $$('#styleSwitch button').forEach(b => b.onclick = () => setMapStyle(b.dataset.style));
+  $$('#roadType button').forEach(b => b.onclick = () => { MapView.setRoadOpts({ type: b.dataset.rt }); $$('#roadType button').forEach(x => x.classList.toggle('active', x === b)); });
+  $$('#roadCurve button').forEach(b => b.onclick = () => { MapView.setRoadOpts({ curve: b.dataset.rc === '1' }); $$('#roadCurve button').forEach(x => x.classList.toggle('active', x === b)); });
+  MapView.on('countries', () => countries().map(c => ({ id: c.id, name: c.name, color: c.color || '#888888' })));
+  MapView.on('roads', () => list(W.roads));
+  MapView.on('canRoad', () => !!me && me.role !== 'none');
+  MapView.on('roadDone', (pts, o) => { Net.add('roads', { pts, type: o.type, curve: !!o.curve, by: me.uid, countryId: me.countryId || null, at: Net.now() }).then(() => toast('Route construite')).catch(fail); });
+  MapView.on('roadInfo', r => openRoadInfo(r));
   $('#customColor').oninput = e => { MapView.setColor(e.target.value); $$('#palette .sw').forEach(s => s.classList.remove('active')); $('#colorHint').textContent = e.target.value; };
   $$('[data-show]').forEach(c => c.onchange = () => { MapView.setShow(c.dataset.show, c.checked); if (c.dataset.show === 'terrain') updateLegend(); });
   MapView.setShow('grid', false);
@@ -663,7 +684,7 @@ function bindMap() {
   MapView.on('countryColor', id => (W.countries[id] || {}).color || '#888');
   MapView.on('denied', () => toast(me ? "Tu n'as pas le droit de modifier ce calque." : 'Connecte-toi pour construire sur la carte.', 'bad'));
   MapView.on('upload', (layer, key, data) => Net.writeChunk(layer, key, data));
-  MapView.on('changed', () => { const s = $('#syncState'); s.className = 'sync busy'; s.textContent = '● Envoi…'; });
+  MapView.on('changed', () => { MapGlobe.dirty(); HomeGlobe.dirty(); const s = $('#syncState'); s.className = 'sync busy'; s.textContent = '● Envoi…'; });
   MapView.on('synced', (left) => { const s = $('#syncState'); s.className = 'sync ' + (left ? 'busy' : 'ok'); s.textContent = left ? '● Envoi…' : '● Synchronisé'; });
   MapView.on('hover', (w, s) => {
     const inside = w.x >= 0 && w.y >= 0 && w.x <= WORLD_W && w.y <= WORLD_H;
@@ -700,7 +721,7 @@ function refreshMapPanel() {
   const layer = MapView.getLayer(), admin = isAdmin(), mc = myCountry();
   const can = l => admin || (mc && (l === 'political' || l === 'build'));
   $$('#layerSeg button').forEach(b => { b.disabled = !can(b.dataset.layer); });
-  const paintTools = ['brush', 'line', 'poly', 'eraser', 'marker', 'text', 'picker'];
+  const paintTools = ['brush', 'line', 'poly', 'road', 'eraser', 'marker', 'text', 'picker'];
   $$('#toolButtons button').forEach(b => { if (paintTools.includes(b.dataset.tool)) b.disabled = !me || me.role === 'none'; });
   if ((!me || me.role === 'none') && paintTools.includes(MapView.getTool())) selectTool('pan');
   const pal = $('#palette'); let html = '';
@@ -781,3 +802,92 @@ function openMarkerEditor(w, existing, kind) {
   const del = $('#mkDel', m); if (del) del.onclick = () => Net.del('markers/' + existing.id).then(() => { closeModal(); Net.log('Lieu supprimé : ' + existing.name); }).catch(fail);
   $('#mkN', m).onkeydown = e => { if (e.key === 'Enter') $('#mkGo', m).click(); };
 }
+
+// ---------- choix d'une couleur de pays directement sur la carte ----------
+let pendingColor = null, pendingForm = null, colorPickCb = null;
+function pickColorOnMap(cb) {
+  colorPickCb = cb; go('map');
+  const b = $('#mapBanner'); b.classList.remove('hidden');
+  b.innerHTML = '🎯 <b>Clique sur le territoire</b> dont tu veux la couleur pour ce pays · <b>Échap</b> pour annuler';
+  MapView.setPickHandler(p => {
+    if (!p.political) return toast('Pas de territoire coloré ici : clique sur un pays de la carte.', 'bad');
+    const used = countryByColor(p.political);
+    if (used) toast(`Attention : cette couleur est déjà celle de « ${used.name} ».`, 'bad');
+    const cbk = colorPickCb; cancelColorPick(); toast('Couleur choisie : ' + p.political); cbk && cbk(p.political);
+  });
+}
+function cancelColorPick() { if (!colorPickCb) return; colorPickCb = null; MapView.setPickHandler(null); $('#mapBanner').classList.add('hidden'); }
+
+// ---------- routes ----------
+function openRoadInfo(r) {
+  const names = { autoroute: 'Route nationale', route: 'Route', chemin: 'Chemin', rail: 'Voie ferrée' };
+  const owner = r.countryId && country(r.countryId);
+  const canDel = isAdmin() || (me && (r.by === me.uid || (me.countryId && r.countryId === me.countryId)));
+  let len = 0; for (let i = 1; i < r.pts.length; i++) len += Math.hypot(r.pts[i][0] - r.pts[i - 1][0], r.pts[i][1] - r.pts[i - 1][1]);
+  const m = modal(`<button class="close" data-close>✕</button><h2>🛣️ ${names[r.type] || 'Route'}</h2>
+    <div class="dl" style="margin-top:12px"><div><span>Tracé</span><span>${r.curve ? 'Courbe' : 'Ligne droite'}</span></div><div><span>Points</span><span>${r.pts.length}</span></div>
+    <div><span>Longueur</span><span>~${fmtNum(len / MAP_K / 7.25 * 111)} km</span></div><div><span>Pays</span><span>${owner ? esc(owner.name) : '—'}</span></div></div>
+    <div class="actions">${canDel ? '<button class="btn danger" id="rdDel">Supprimer la route</button>' : ''}<button class="btn" data-close>Fermer</button></div>`);
+  const d = $('#rdDel', m); if (d) d.onclick = () => Net.del('roads/' + r.id).then(() => { closeModal(); MapView.clearRoadSel(); toast('Route supprimée'); }).catch(fail);
+}
+
+// ---------- style de la carte (carte / terrain / globe) ----------
+function setMapStyle(st) {
+  $$('#styleSwitch button').forEach(b => b.classList.toggle('active', b.dataset.style === st));
+  if (st === 'globe') { MapGlobe.show(); return; }
+  MapGlobe.hide();
+  MapView.setStyle(st);
+  const a = st === 'terrain' ? 30 : 72; $('#polAlpha').value = a; $('#polAlphaVal').textContent = a + ' %'; MapView.setPolAlpha(a / 100);
+}
+
+// ---------- globes ----------
+const HomeGlobe = (() => {
+  let g3, ring, rctx, stars = [], starsCv, sctx, running = false, needTex = true, texT = 0, shooting = [];
+  function init() {
+    g3 = new Globe3D($('#globe3d'), { autoRotate: .06, interactive: true, radius: .4, lon: 10, lat: 22, light: [-0.55, 0.45, 0.72] });
+    ring = $('#globeRing'); rctx = ring.getContext('2d');
+    starsCv = $('#stars'); sctx = starsCv.getContext('2d');
+    const resize = () => { starsCv.width = starsCv.clientWidth; starsCv.height = starsCv.clientHeight; stars = []; const n = Math.floor(starsCv.width * starsCv.height / 3500); for (let i = 0; i < n; i++) stars.push({ x: Math.random() * starsCv.width, y: Math.random() * starsCv.height, r: Math.random() * 1.3 + .2, p: Math.random() * 6.28, s: Math.random() * 1.5 + .3, gold: Math.random() < .15 }); };
+    resize(); window.addEventListener('resize', resize);
+  }
+  async function refreshTex() { needTex = false; texT = Date.now(); const c = await GlobeTex.build('light', .78); g3.setTexture(c); }
+  function frame() {
+    if (!running) return; requestAnimationFrame(frame);
+    if (needTex && Date.now() - texT > 4000) refreshTex();
+    const t = performance.now() / 1000;
+    sctx.clearRect(0, 0, starsCv.width, starsCv.height);
+    for (const s of stars) { const a = .35 + .65 * (0.5 + 0.5 * Math.sin(t * s.s + s.p)); sctx.fillStyle = s.gold ? `rgba(246,220,156,${a})` : `rgba(210,225,255,${a})`; sctx.beginPath(); sctx.arc(s.x, s.y, s.r, 0, 7); sctx.fill(); }
+    if (Math.random() < 0.006) shooting.push({ x: Math.random() * starsCv.width * .7, y: Math.random() * starsCv.height * .4, l: 0 });
+    shooting = shooting.filter(s => s.l < 1);
+    for (const s of shooting) { s.l += .02; const x = s.x + s.l * 380, y = s.y + s.l * 160; const gr = sctx.createLinearGradient(x - 90, y - 38, x, y); gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(1, `rgba(255,240,210,${1 - s.l})`); sctx.strokeStyle = gr; sctx.lineWidth = 1.5; sctx.beginPath(); sctx.moveTo(x - 90, y - 38); sctx.lineTo(x, y); sctx.stroke(); }
+    // anneau orbital doré
+    const W2 = ring.width, c = W2 / 2, R = W2 * .4 * g3.zoom;
+    rctx.clearRect(0, 0, W2, W2); rctx.save(); rctx.translate(c, c); rctx.rotate(-.32);
+    rctx.strokeStyle = 'rgba(232,190,98,.55)'; rctx.lineWidth = 1.3; rctx.beginPath(); rctx.ellipse(0, 0, R * 1.2, R * .25, 0, 0, Math.PI); rctx.stroke();
+    for (let k = 0; k < 3; k++) { const a = t * .3 + k * 2.1; if (Math.sin(a) < 0) continue; const x = Math.cos(a) * R * 1.2, y = Math.sin(a) * R * .25; const gr = rctx.createRadialGradient(x, y, 0, x, y, 8); gr.addColorStop(0, 'rgba(255,240,200,1)'); gr.addColorStop(1, 'rgba(232,190,98,0)'); rctx.fillStyle = gr; rctx.beginPath(); rctx.arc(x, y, 8, 0, 7); rctx.fill(); }
+    rctx.restore();
+  }
+  return { init, start() { if (running) return; running = true; g3.start(); frame(); }, stop() { running = false; g3 && g3.stop(); }, dirty() { needTex = true; } };
+})();
+const MapGlobe = (() => {
+  let g3 = null, style = 'light', needTex = true, hint = null, visible = false;
+  function ensure() {
+    if (g3) return;
+    g3 = new Globe3D($('#mapGlobe'), { autoRotate: 0, interactive: true, radius: .42, lon: 15, lat: 35, onPick: (p) => {
+      const side = p.lon < -25 ? 'am' : 'eur';
+      const x = xOfLon(p.lon, side), y = yOfLat(p.lat, side);
+      if (x < 0 || y < 0 || x > WORLD_W || y > WORLD_H) return toast('Cette région est hors de la carte plane.', 'bad');
+      setMapStyle(style); MapView.centerOn(x, y, 0.08);
+    } });
+  }
+  async function refresh() { needTex = false; const c = await GlobeTex.build(style, style === 'terrain' ? .35 : .78, 4096, 2048); g3.setTexture(c); }
+  return {
+    show() {
+      ensure(); style = MapView.getStyle(); visible = true; $('#mapGlobe').classList.remove('hidden');
+      if (!hint) { hint = document.createElement('div'); hint.className = 'globe-hint glass'; hint.textContent = 'Fais tourner le globe à la souris · molette pour zoomer · clique sur un endroit pour y aller sur la carte plane'; $('#page-map').appendChild(hint); }
+      hint.classList.remove('hidden'); g3.start(); refresh();
+    },
+    hide() { if (!g3 || !visible) return; visible = false; $('#mapGlobe').classList.add('hidden'); if (hint) hint.classList.add('hidden'); g3.stop(); },
+    dirty() { needTex = true; if (visible) { clearTimeout(this.t); this.t = setTimeout(refresh, 2000); } }
+  };
+})();

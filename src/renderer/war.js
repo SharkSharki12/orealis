@@ -87,34 +87,32 @@ const War = (() => {
     };
   }
 
-  // ---- tracé de la zone de bataille sur la carte ----
+  // ---- choix du front : on clique sur la carte, là où les deux pays se touchent ----
   function startZone(warId) {
-    zoneWar = warId; go('map');
-    selectTool('poly'); MapView.setColor('#e0605a');
-    MapView.setPolyHandler(onZone);
+    zoneWar = warId; go('map'); selectTool('pan');
+    MapView.setPickHandler(onFront);
     const b = $('#mapBanner'); b.classList.remove('hidden');
-    b.innerHTML = '💥 <b>Trace la zone de bataille</b> sur le territoire disputé : clique les points, puis <b>Entrée</b> ou double-clic pour valider · <b>Échap</b> pour annuler';
-    b.style.color = '#fff';
+    b.innerHTML = '💥 <b>Clique sur le front</b> (là où les deux pays se touchent) pour y lancer la bataille · <b>Échap</b> pour annuler';
   }
-  function cancelZone() { if (!zoneWar) return; zoneWar = null; MapView.setPolyHandler(null); $('#mapBanner').classList.add('hidden'); selectTool('pan'); }
-  function finishZone() { MapView.finishPoly(); }
-  async function onZone(pts) {
+  function cancelZone() { if (!zoneWar) return; zoneWar = null; MapView.setPickHandler(null); $('#mapBanner').classList.add('hidden'); }
+  function finishZone() {}
+  function onFront(p) {
     const warId = zoneWar; cancelZone();
     const w = W.wars[warId]; if (!w) return;
-    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
-    for (const p of pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
-    if (x1 - x0 < 150 || y1 - y0 < 150) return toast('Zone trop petite : agrandis-la.', 'bad');
-    if (x1 - x0 > 9000 || y1 - y0 > 9000) return toast('Zone trop grande (9 000 px maximum).', 'bad');
-    const inside = list(W.markers).filter(m => m.type !== 'text' && pointIn(m, pts));
-    const def = inside.length ? 'Bataille de ' + inside[0].name : 'Bataille de ' + fmtDate(now());
+    const near = list(W.markers).filter(m => m.type !== 'text').sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+    const def = near && Math.hypot(near.x - p.x, near.y - p.y) < 3000 ? 'Bataille de ' + near.name : 'Bataille du ' + fmtDate(now());
     const m = modal(`<h2>💥 Nouvelle bataille</h2><div class="sub">${esc((country(w.attacker) || {}).name)} contre ${esc((country(w.defender) || {}).name)}</div>
       <div class="field"><label>Nom de la bataille</label><input id="nbN" value="${esc(def)}"></div>
-      <p class="muted small">Si l'attaquant gagne, la zone tracée passe sous son contrôle sur la carte.</p>
+      <div class="field"><label>Taille du front</label><select id="nbS"><option value="900">Petit (escarmouche)</option><option value="1600" selected>Moyen (région)</option><option value="2800">Grand (offensive)</option><option value="4500">Immense (campagne)</option></select></div>
+      <p class="muted small">Pas de zone imposée : pendant la bataille, chaque camp prend le territoire qu'il occupe. Tout ce qui est pris est reporté sur la carte à la fin.</p>
       <div class="actions"><button class="btn" data-close>Annuler</button><button class="btn danger" id="nbGo">Créer la bataille</button></div>`);
     $('#nbGo', m).onclick = async () => {
+      const sw = +$('#nbS', m).value, sh = Math.round(sw * .62);
+      const x0 = Math.round(Math.max(0, Math.min(WORLD_W - sw, p.x - sw / 2))), y0 = Math.round(Math.max(0, Math.min(WORLD_H - sh, p.y - sh / 2)));
       try {
-        const id = await Net.add('battles', { warId, attacker: w.attacker, defender: w.defender, zone: pts.map(p => [Math.round(p.x), Math.round(p.y)]), bbox: [x0, y0, x1, y1].map(Math.round), status: 'lobby', created: Net.now(), createdBy: me.uid, name: $('#nbN', m).value.trim() || def });
-        Net.log('Bataille créée : ' + ($('#nbN', m).value || def));
+        const name = $('#nbN', m).value.trim() || def;
+        const id = await Net.add('battles', { warId, attacker: w.attacker, defender: w.defender, area: [x0, y0, sw, sh], status: 'lobby', created: Net.now(), createdBy: me.uid, name });
+        Net.log('Bataille créée : ' + name);
         closeModal(); Battle.open(id);
       } catch (e) { fail(e); }
     };

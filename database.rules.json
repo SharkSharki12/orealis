@@ -6,7 +6,8 @@
       ".read": true,
       "owner": { ".write": "auth != null && !data.exists()" },
       "created": { ".write": "auth != null && (!data.exists() || root.child('users/' + auth.uid + '/role').val() == 'admin')" },
-      "seeded": { ".write": "root.child('users/' + auth.uid + '/role').val() == 'admin'" }
+      "seeded": { ".write": "root.child('users/' + auth.uid + '/role').val() == 'admin'" },
+      "seededV": { ".write": "root.child('users/' + auth.uid + '/role').val() == 'admin'" }
     },
     "users": {
       ".read": "auth != null",
@@ -31,6 +32,7 @@
       "political": { "$k": { ".write": "auth != null && root.child('users/' + auth.uid).exists() && root.child('users/' + auth.uid + '/disabled').val() != true" } },
       "build": { "$k": { ".write": "auth != null && root.child('users/' + auth.uid).exists() && root.child('users/' + auth.uid + '/disabled').val() != true" } }
     },
+    "roads": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
     "markers": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
     "news": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
     "timeline": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },

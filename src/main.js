@@ -28,9 +28,9 @@ function createWindow() {
 
 // ---- carte de base embarquée ----
 ipcMain.handle('map:info', () => {
-  const f = path.join(MAP_DIR, 'base', 'info.json');
+  const f = path.join(MAP_DIR, 'info.json');
   if (!fs.existsSync(f)) return null;
-  return { ...JSON.parse(fs.readFileSync(f, 'utf8')), root: 'file:///' + path.join(MAP_DIR, 'base').replace(/\\/g, '/') };
+  return { ...JSON.parse(fs.readFileSync(f, 'utf8')), root: 'file:///' + MAP_DIR.replace(/\\/g, '/') };
 });
 ipcMain.handle('map:initial-political', () => {
   const dir = path.join(MAP_DIR, 'pol');

@@ -7,7 +7,7 @@ const fs = require('fs');
   const pol = JSON.parse(fs.readFileSync('tests/pol-list.json'));
   await p.addInitScript((pol) => {
     window.orealis = {
-      mapInfo: async () => ({ maxZoom: 7, tileSize: 512, root: 'file:///home/claude/orealis/map/base' }),
+      mapInfo: async () => ({ maxZoom: 7, tileSize: 512, ext: 'webp', root: 'file:///home/claude/orealis/map' }),
       initialPolitical: async () => Promise.all(pol.map(k => new Promise(r => { const im = new Image(); im.onload = () => { const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; c.getContext('2d').drawImage(im, 0, 0); r({ key: k, data: c.toDataURL() }); }; im.src = 'file:///home/claude/orealis/map/pol/' + k + '.png'; }))),
       version: async () => '2.0.0', onUpdate() {}, installUpdate() {}, checkUpdate: async () => false
     };

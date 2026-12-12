@@ -312,3 +312,14 @@ main { inset: 122px 0 0 0; }
 #bfEnd .box { text-align: center; padding: 34px 50px; border-radius: 22px; background: linear-gradient(180deg, #121d38, #0b1328); border: 1px solid var(--gold); }
 #bfEnd h2 { font-size: 40px; color: var(--gold2); margin-bottom: 8px; }
 .setup-card { max-width: 520px; margin: 60px auto; }
+
+/* ================= v2.1 : styles de carte, globe ================= */
+.hero-globe { position: relative; width: 640px; height: 640px; }
+#globe3d { position: absolute; inset: 0; width: 100%; height: 100%; }
+#globeRing { position: absolute; inset: -10px; width: 660px; height: 660px; pointer-events: none; }
+#styleSwitch { position: absolute; top: 16px; right: 70px; z-index: 6; display: flex; padding: 4px; gap: 2px; }
+#styleSwitch button { background: none; border: 0; padding: 8px 14px; border-radius: 11px; font-weight: 600; color: var(--muted); }
+#styleSwitch button.active { background: linear-gradient(180deg, #2a3a60, #1c2846); color: var(--gold2); }
+#mapGlobe { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 3; cursor: grab; background: radial-gradient(1000px 700px at 60% 45%, #13244f, #04070f 70%); }
+#mapLegend { right: 16px; top: 70px; }
+.globe-hint { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 4; padding: 8px 16px; font-size: 12.5px; color: var(--muted); }

@@ -56,7 +56,7 @@
         </div>
         <div class="stats" id="homeStats"></div>
       </div>
-      <div class="hero-globe"><canvas id="globe" width="620" height="620"></canvas></div>
+      <div class="hero-globe"><canvas id="globe3d"></canvas><canvas id="globeRing" width="660" height="660"></canvas></div>
     </div>
     <div class="home-lower">
       <div class="panel">
@@ -73,6 +73,12 @@
   <!-- CARTE -->
   <section id="page-map" class="page">
     <canvas id="mapCanvas"></canvas>
+    <canvas id="mapGlobe" class="hidden"></canvas>
+    <div id="styleSwitch" class="glass">
+      <button data-style="light" class="active">🗺️ Carte</button>
+      <button data-style="terrain">⛰️ Terrain</button>
+      <button data-style="globe">🌍 Globe</button>
+    </div>
     <aside id="mapTools" class="glass">
       <div class="tool-group">
         <div class="tg-title">Outils</div>
@@ -82,6 +88,7 @@
           <button data-tool="brush" title="Pinceau (B)">🖌️<span>Pinceau</span></button>
           <button data-tool="line" title="Ligne (L)">📏<span>Ligne</span></button>
           <button data-tool="poly" title="Polygone rempli (G) — clique les points, double-clic ou Entrée pour fermer">⬟<span>Polygone</span></button>
+          <button data-tool="road" title="Route (R) — clique les points, double-clic ou Entrée pour finir">🛣️<span>Route</span></button>
           <button data-tool="eraser" title="Gomme (E)">🧽<span>Gomme</span></button>
           <button data-tool="marker" title="Ville / lieu (V)">📍<span>Lieu</span></button>
           <button data-tool="text" title="Texte (T)">🔤<span>Texte</span></button>
@@ -104,6 +111,16 @@
         <input type="range" id="brushOpacity" min="5" max="100" value="100">
         <label class="check"><input type="checkbox" id="brushSoft"> Bords doux</label>
       </div>
+      <div class="tool-group hidden" id="roadGroup">
+        <div class="tg-title">Route</div>
+        <div class="seg" id="roadType">
+          <button data-rt="autoroute">Nationale</button><button data-rt="route" class="active">Route</button><button data-rt="chemin">Chemin</button><button data-rt="rail">Rail</button>
+        </div>
+        <div class="seg" id="roadCurve" style="margin-top:6px">
+          <button data-rc="0">📏 Ligne droite</button><button data-rc="1" class="active">〰️ Courbe</button>
+        </div>
+        <p class="muted small" style="margin:8px 0 0">Clique les points du tracé, puis double-clic ou <b>Entrée</b> pour terminer. Outil 🔍 Inspecter pour supprimer une route.</p>
+      </div>
       <div class="tool-group" id="paletteGroup">
         <div class="tg-title" id="paletteTitle">Couleur</div>
         <div id="palette" class="palette"></div>
@@ -116,9 +133,12 @@
         <label class="check"><input type="checkbox" data-show="build" checked> Constructions</label>
         <label class="check"><input type="checkbox" data-show="timezones"> Fuseaux horaires</label>
         <label class="check"><input type="checkbox" data-show="markers" checked> Villes & textes</label>
+        <label class="check"><input type="checkbox" data-show="roads" checked> Routes et voies ferrées</label>
+        <label class="check"><input type="checkbox" data-show="labels" checked> Noms des pays et des mers</label>
+        <label class="check"><input type="checkbox" data-show="borders" checked> Traits de frontière</label>
         <label class="check"><input type="checkbox" data-show="grid"> Méridiens / parallèles</label>
-        <div class="tg-title" style="margin-top:8px">Opacité des pays <span id="polAlphaVal" class="val">100 %</span></div>
-        <input type="range" id="polAlpha" min="0" max="100" value="100">
+        <div class="tg-title" style="margin-top:8px">Opacité des pays <span id="polAlphaVal" class="val">72 %</span></div>
+        <input type="range" id="polAlpha" min="0" max="100" value="72">
       </div>
       <div class="tool-row">
         <button class="btn small" id="undoBtn" title="Ctrl+Z">↶ Annuler</button>
@@ -198,6 +218,14 @@
   </section>
 </main>
 
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <filter id="edgeF" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+    <feColorMatrix type="matrix" values="0 0 0 0 0.16  0 0 0 0 0.15  0 0 0 0 0.2  14 14 14 0 0"/>
+  </filter>
+  <filter id="frontF" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+    <feColorMatrix type="matrix" values="0 0 0 0 0.08  0 0 0 0 0.06  0 0 0 0 0.06  20 20 20 0 0"/>
+  </filter>
+</svg>
 <div id="modalRoot"></div>
 <div id="toasts"></div>
 
@@ -205,7 +233,7 @@
 <script src="firebase-bundle.js"></script>
 <script src="data.js"></script>
 <script src="flags.js"></script>
-<script src="globe.js"></script>
+<script src="globe3d.js"></script>
 <script src="map.js"></script>
 <script src="net.js"></script>
 <script src="timeline.js"></script>

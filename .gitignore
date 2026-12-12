@@ -2,3 +2,4 @@ node_modules/
 dist/
 tests/shots/
 src/renderer/firebase-bundle.js
+tests/shots2/
