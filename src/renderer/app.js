@@ -1,0 +1,783 @@
+// Le Monde d'Orealis — application (multijoueur Firebase)
+const W = Net.W;
+const $ = (q, el = document) => el.querySelector(q);
+const $$ = (q, el = document) => [...el.querySelectorAll(q)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const MAP_PALETTE = ["#224677", "#e2ffe7", "#0064c4", "#ff6a00", "#00137f", "#5349ff", "#ffb951", "#239f3f", "#fff772", "#0a875c", "#59dbff", "#5782c7", "#7c0f03", "#b31d64", "#56862d", "#96b1a2", "#476cff", "#ffffff", "#1c2263", "#ff6d6d", "#e8b50c", "#725044", "#ff8ea5", "#ffaf72", "#fe5471", "#5656bf", "#ca51ff", "#ff82ea", "#a54839", "#390000", "#5b7f00", "#638898", "#d8ac00", "#ff194b", "#1139ff", "#73c2fd", "#1b5692", "#7dab53", "#ff00c3", "#d8f4ff", "#9b4574", "#008284", "#7bb4d2", "#ffda9b", "#7c686e", "#38a065", "#d20001", "#f8e4f8", "#baffd3", "#0f3821", "#a3ffbd", "#7fffee", "#00338f", "#8f3908", "#7c4a68", "#ff4800", "#ffbf00", "#f2ffa0", "#f5ff44", "#731916"];
+
+let me = null;
+const now = () => Net.gameNow();
+function countries() { return Object.entries(W.countries || {}).map(([id, c]) => ({ ...c, id })); }
+function country(id) { return id && W.countries && W.countries[id] ? { ...W.countries[id], id } : null; }
+function myCountry() { return me && me.countryId ? country(me.countryId) : null; }
+function isAdmin() { return !!me && me.role === 'admin'; }
+function users() { return Object.entries(W.users || {}).map(([uid, u]) => ({ ...u, uid })); }
+function list(obj) { return Object.entries(obj || {}).map(([id, v]) => ({ ...v, id })); }
+function toast(msg, kind = 'ok') { const t = document.createElement('div'); t.className = 'toast ' + kind; t.textContent = msg; $('#toasts').appendChild(t); setTimeout(() => t.remove(), 3500); }
+function fail(e) { console.error(e); toast(errText(e), 'bad'); }
+function errText(e) {
+  const c = (e && e.code) || '';
+  if (c.includes('invalid-credential') || c.includes('wrong-password') || c.includes('user-not-found')) return 'Identifiant ou mot de passe incorrect.';
+  if (c.includes('email-already-in-use')) return 'Cet identifiant existe déjà.';
+  if (c.includes('weak-password')) return 'Mot de passe trop court (6 caractères minimum).';
+  if (c.includes('permission') || String(e).includes('PERMISSION_DENIED')) return 'Action refusée par le serveur (permissions).';
+  if (c.includes('network')) return 'Pas de connexion internet.';
+  return (e && e.message) || String(e);
+}
+
+// ---------------- Démarrage ----------------
+let booted = false;
+(async function boot() {
+  Globe.init(); Globe.start();
+  MapView.init($('#mapCanvas'), $('#minimap'));
+  bindMap(); bindUI(); Timeline.init();
+  MapView.loadBase();
+  Net.startWorld();
+  for (const l of ['terrain', 'political', 'build']) Net.watchChunks(l, (layer, key, d) => MapView.applyRemote(layer, key, d));
+  Net.on('data', onData);
+  Net.on('auth', (u) => { me = u; applySession(); if (!booted) finishBoot(); renderAll(); });
+  Net.on('me', (u) => { me = u; applySession(); });
+  Net.on('connection', (c) => { $('#netBanner').classList.toggle('hidden', c || !booted); });
+  setInterval(tick, 250);
+  setTimeout(() => { if (!booted) finishBoot(); }, 6000);
+  if (window.orealis) {
+    window.orealis.onUpdate(onUpdate);
+    window.orealis.version().then(v => { APP_VERSION = v; });
+  }
+})();
+let APP_VERSION = '';
+function finishBoot() {
+  booted = true;
+  $('#bootScreen').classList.add('gone');
+  setTimeout(() => $('#bootScreen').remove(), 600);
+  if (W.meta === null && !me) openSetup();
+}
+let renderTimer = null;
+function onData(key) {
+  if (key === 'meta' && W.meta === null && booted && !me) openSetup();
+  if (['markers', 'countries'].includes(key)) MapView.refresh();
+  if (['timeline', 'wars', 'battles', 'news'].includes(key)) Timeline.draw();
+  if (key === 'presence') renderOnline();
+  if (key === 'wars' || key === 'battles') updateWarBadge();
+  if (key === 'battles') Battle.onBattles && Battle.onBattles();
+  clearTimeout(renderTimer);
+  renderTimer = setTimeout(() => { if (!editingNow()) renderPage(currentPage); if (currentPage !== 'home') renderHome(); }, 200);
+}
+function editingNow() { const a = document.activeElement; return (currentPage === 'mycountry' || currentPage === 'admin') && a && a.matches && a.matches('input, textarea, select'); }
+
+function onUpdate(d) {
+  const bar = $('#updateBar');
+  if (d.state === 'downloading') { bar.classList.remove('hidden'); bar.innerHTML = `⬇️ Mise à jour en cours… <b>${d.percent} %</b>`; }
+  else if (d.state === 'ready') { bar.classList.remove('hidden'); bar.innerHTML = `✨ Version <b>${esc(d.version)}</b> prête. <button class="btn gold small" id="updNow">Redémarrer et installer</button>`; $('#updNow').onclick = () => window.orealis.installUpdate(); }
+  else if (d.state === 'available') { bar.classList.remove('hidden'); bar.innerHTML = `Nouvelle version <b>${esc(d.version)}</b> trouvée, téléchargement…`; }
+}
+
+// ---------------- Horloge ----------------
+function tick() {
+  const t = now();
+  $('#clockDate').textContent = fmtDate(t);
+  $('#clockUtc').textContent = fmtTime(t);
+  const c = W.world && W.world.clock; const sp = c ? c.speed : 1;
+  const rp = !!(W.world && W.world.rp);
+  $('#rpBadge').classList.toggle('hidden', !rp);
+  $('#clockSpeed').textContent = sp === 0 ? '⏸ en pause' : rp ? '' : '▶ temps réel';
+  const mc = myCountry();
+  if (mc) {
+    const lt = t + (mc.utcOffset || 0) * 3600000;
+    const sameDay = new Date(lt).getUTCDate() === new Date(t).getUTCDate();
+    $('#clockLocal').innerHTML = `Heure de <b>${esc(mc.name)}</b> : <b>${fmtTime(lt)}</b> <span class="tag">${fmtOffset(mc.utcOffset || 0)}</span>${sameDay ? '' : ' · ' + fmtDate(lt)}`;
+  } else if (isAdmin()) $('#clockLocal').innerHTML = 'Mode <b>administrateur</b> · aucun pays';
+  else $('#clockLocal').textContent = "Connecte-toi pour voir l'heure de ton pays";
+  if (currentPage === 'admin' && adminTab === 'time') { const el = $('#adm-now'); if (el) el.innerHTML = `${fmtDate(t, true)}<br>${fmtTime(t)} UTC+0`; }
+  if (MapView.getShow().timezones && currentPage === 'map' && Math.floor(Date.now() / 1000) !== tick.s) { tick.s = Math.floor(Date.now() / 1000); MapView.refresh(); }
+  if (Math.floor(Date.now() / 1000) % 5 === 0 && tick.tl !== Math.floor(Date.now() / 5000)) { tick.tl = Math.floor(Date.now() / 5000); Timeline.draw(); }
+}
+function renderOnline() {
+  const t = Net.now();
+  const on = Object.values(W.presence || {}).filter(p => p.online && t - (p.at || 0) < 60000);
+  $('#onlineCount').textContent = on.length;
+  $('#onlineChip').title = 'En ligne : ' + (on.map(p => p.name).join(', ') || 'personne');
+}
+function isOnline(uid) { const p = W.presence && W.presence[uid]; return !!(p && p.online && Net.now() - (p.at || 0) < 60000); }
+
+// ---------------- Navigation ----------------
+let currentPage = 'home';
+function go(page) {
+  if (page === 'mycountry' && !myCountry()) return;
+  if (page === 'admin' && !isAdmin()) return;
+  if (currentPage === 'battle' && page !== 'battle') Battle.leave();
+  currentPage = page;
+  $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.page === page));
+  $$('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + page));
+  if (page === 'home') Globe.start(); else Globe.stop();
+  if (page === 'map') requestAnimationFrame(() => { MapView.resize(); MapView.refresh(); });
+  renderPage(page);
+}
+function renderPage(p) {
+  if (p === 'home') renderHome();
+  if (p === 'nations') renderNations();
+  if (p === 'news') renderNews();
+  if (p === 'wars') War.render();
+  if (p === 'mycountry' && !editorDirty) renderEditor($('#countryEditor'), myCountry(), false);
+  if (p === 'admin' && !editorDirty) renderAdmin();
+  if (p === 'map') refreshMapPanel();
+}
+function renderAll() { renderPage(currentPage); renderHome(); Timeline.draw(); renderOnline(); updateWarBadge(); }
+function updateWarBadge() { const n = list(W.wars).filter(w => w.status === 'active').length; const b = $('#warCount'); b.textContent = n; b.classList.toggle('hidden', !n); }
+
+function bindUI() {
+  $$('#nav button').forEach(b => b.onclick = () => go(b.dataset.page));
+  document.addEventListener('click', e => { const g = e.target.closest('[data-goto]'); if (g) go(g.dataset.goto); });
+  $('#loginBtn').onclick = () => openLogin();
+  $('#heroLogin').onclick = () => me ? go(isAdmin() ? 'admin' : 'mycountry') : openLogin();
+  $('#logoutBtn').onclick = async () => { await Net.logout(); go('home'); toast('Déconnecté'); };
+  $('#nationSearch').oninput = renderNations;
+  $('#newNewsBtn').onclick = () => openNewsEditor();
+  $('#declareWarBtn').onclick = () => War.openDeclare();
+  $$('#adminTabs button').forEach(b => b.onclick = () => { adminTab = b.dataset.tab; editorDirty = false; $$('#adminTabs button').forEach(x => x.classList.toggle('active', x === b)); renderAdmin(); });
+  window.addEventListener('keydown', e => {
+    if (e.target.matches('input, textarea, select')) return;
+    if (e.key === 'Escape') { closeModal(); MapView.cancelPoly(); War.cancelZone(); }
+    if (currentPage !== 'map') return;
+    const k = e.key.toLowerCase();
+    if (e.ctrlKey && k === 'z') { e.preventDefault(); MapView.undo(); }
+    else if (e.ctrlKey && (k === 'y' || (e.shiftKey && k === 'z'))) { e.preventDefault(); MapView.redo(); }
+    else if (!e.ctrlKey) {
+      const map = { h: 'pan', i: 'info', b: 'brush', l: 'line', g: 'poly', e: 'eraser', v: 'marker', t: 'text', p: 'picker' };
+      if (e.key === 'Enter') { if (War.zoneActive()) War.finishZone(); else MapView.finishPoly(); }
+      if (map[k]) selectTool(map[k]);
+      if (k === '+' || k === '=') MapView.zoomBy(1.4);
+      if (k === '-') MapView.zoomBy(1 / 1.4);
+      if (k === '[') setBrushSlider(+$('#brushSize').value - 4);
+      if (k === ']') setBrushSlider(+$('#brushSize').value + 4);
+    }
+  });
+}
+
+// ---------------- Session ----------------
+function applySession() {
+  const logged = !!me && me.role !== 'none';
+  $('#loginBtn').classList.toggle('hidden', !!me);
+  $('#userChip').classList.toggle('hidden', !me);
+  $$('.need-admin').forEach(e => e.classList.toggle('hidden', !isAdmin()));
+  $$('.need-player').forEach(e => e.classList.toggle('hidden', !myCountry()));
+  $$('.need-auth').forEach(e => e.classList.toggle('hidden', !logged));
+  if (me) {
+    const c = myCountry();
+    $('#userName').textContent = c ? c.name : me.username;
+    $('#userRole').textContent = isAdmin() ? 'Administrateur' : me.role === 'none' ? 'Compte désactivé' : 'Pays · ' + me.username;
+    $('#userFlag').innerHTML = c ? flagSVG(c.flag) : `<img src="icon.png" style="object-fit:contain;background:#0b1328">`;
+  }
+  $('#heroLogin').textContent = me ? (isAdmin() ? "Ouvrir l'administration" : 'Gérer mon pays') : 'Rejoindre le monde';
+  if (isAdmin()) MapView.setPerms({ paint: true, layers: ['terrain', 'political', 'build'], lockColor: null });
+  else if (myCountry()) MapView.setPerms({ paint: true, layers: ['political', 'build'], lockColor: myCountry().color });
+  else MapView.setPerms({ paint: false, layers: [], lockColor: null });
+  if (!myCountry() && currentPage === 'mycountry') go('home');
+  if (!isAdmin() && currentPage === 'admin') go('home');
+  refreshMapPanel(); tick();
+}
+
+function openSetup() {
+  const m = modal(`
+    <img class="login-crest" src="icon.png">
+    <h2 style="text-align:center">Bienvenue dans Orealis</h2>
+    <div class="sub" style="text-align:center">Le serveur est neuf : crée le compte <b>administrateur</b> (le maître du monde).</div>
+    <div class="field"><label>Identifiant administrateur</label><input id="stUser" value="admin" autocomplete="off"></div>
+    <div class="field"><label>Mot de passe (6 caractères min.)</label><input id="stPwd" type="password"></div>
+    <div class="err" id="stErr"></div>
+    <button class="btn gold big" style="width:100%" id="stGo">Créer le monde</button>`);
+  $('#stGo', m).onclick = async () => {
+    const u = $('#stUser', m).value.trim(), p = $('#stPwd', m).value;
+    if (!u || p.length < 6) return $('#stErr', m).textContent = 'Identifiant requis et mot de passe de 6 caractères minimum.';
+    $('#stGo', m).disabled = true; $('#stGo', m).textContent = 'Création…';
+    try { await Net.bootstrapAdmin(u, p); closeModal(); toast('Monde créé ! Chargement de la carte politique de 1880…'); setTimeout(seedPolitical, 1500); }
+    catch (e) { $('#stErr', m).textContent = errText(e); $('#stGo', m).disabled = false; $('#stGo', m).textContent = 'Créer le monde'; }
+  };
+}
+// charge les frontières de la carte d'origine dans la base (une seule fois)
+async function seedPolitical() {
+  if (!window.orealis) return toast("Disponible dans l'application", 'bad');
+  const items = await window.orealis.initialPolitical();
+  const m = modal(`<h2>Carte politique de 1880</h2><div class="sub">Envoi des frontières sur le serveur…</div><div class="meter"><i id="seedBar" style="width:0%"></i></div><p class="muted small" id="seedTxt"></p>`);
+  let done = 0;
+  for (let i = 0; i < items.length; i += 8) {
+    await Promise.all(items.slice(i, i + 8).map(it => Net.writeChunk('political', it.key, it.data)));
+    done = Math.min(items.length, i + 8);
+    const bar = $('#seedBar', m); if (bar) bar.style.width = (done / items.length * 100) + '%';
+    const tx = $('#seedTxt', m); if (tx) tx.textContent = `${done} / ${items.length} blocs`;
+  }
+  for (const it of items) MapView.applyRemote('political', it.key, it.data);
+  await Net.patch('meta', { seeded: true });
+  Net.log('Carte politique initiale chargée');
+  closeModal(); toast('Carte de 1880 chargée pour tout le monde ✔');
+}
+
+function openLogin(mode = 'player') {
+  const m = modal(`
+    <button class="close" data-close>✕</button>
+    <img class="login-crest" src="icon.png">
+    <h2 style="text-align:center">Connexion</h2>
+    <div class="sub" style="text-align:center">Entre dans le Monde d'Orealis</div>
+    <div class="login-tabs"><button data-m="player">🏳️ Pays (joueur)</button><button data-m="admin">👑 Administrateur</button></div>
+    <div class="field"><label>Identifiant</label><input id="lgUser" autocomplete="off"></div>
+    <div class="field"><label>Mot de passe</label><input id="lgPwd" type="password"></div>
+    <div class="err" id="lgErr"></div>
+    <button class="btn gold big" style="width:100%" id="lgGo">Se connecter</button>
+    <p class="muted small" id="lgHint" style="text-align:center;margin:14px 0 0"></p>`);
+  const setMode = (md) => { mode = md; $$('.login-tabs button', m).forEach(b => b.classList.toggle('active', b.dataset.m === md)); $('#lgHint', m).textContent = md === 'admin' ? 'Accès réservé aux administrateurs du monde.' : "Ton compte de pays est créé par un administrateur."; };
+  $$('.login-tabs button', m).forEach(b => b.onclick = () => setMode(b.dataset.m));
+  setMode(mode);
+  const go_ = async () => {
+    const u = $('#lgUser', m).value.trim(), p = $('#lgPwd', m).value;
+    if (!u || !p) return;
+    $('#lgGo', m).disabled = true; $('#lgErr', m).textContent = '';
+    try {
+      await Net.login(u, p);
+      await new Promise(r => { const chk = () => (me ? r() : setTimeout(chk, 100)); chk(); });
+      if (mode === 'admin' && me.role !== 'admin') { await Net.logout(); $('#lgErr', m).textContent = "Ce compte n'est pas administrateur."; $('#lgGo', m).disabled = false; return; }
+      if (me.role === 'none') { await Net.logout(); $('#lgErr', m).textContent = 'Ce compte a été désactivé.'; $('#lgGo', m).disabled = false; return; }
+      closeModal(); toast('Bienvenue, ' + (myCountry() ? myCountry().name : me.username) + ' !');
+      Net.log('Connexion');
+    } catch (e) { $('#lgErr', m).textContent = errText(e); $('#lgGo', m).disabled = false; }
+  };
+  $('#lgGo', m).onclick = go_;
+  $('#lgPwd', m).onkeydown = e => { if (e.key === 'Enter') go_(); };
+  setTimeout(() => $('#lgUser', m).focus(), 50);
+}
+
+// ---------------- Modales ----------------
+function modal(html, opts = {}) {
+  closeModal();
+  const bg = document.createElement('div'); bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal ${opts.wide ? 'wide' : ''}">${html}</div>`;
+  bg.addEventListener('mousedown', e => { if (e.target === bg && !opts.sticky) closeModal(); });
+  bg.addEventListener('click', e => { if (e.target.closest('[data-close]')) closeModal(); });
+  $('#modalRoot').appendChild(bg);
+  return bg.firstElementChild;
+}
+function closeModal() { $('#modalRoot').innerHTML = ''; }
+function confirmBox(text, onYes, danger = true) {
+  const m = modal(`<h2>Confirmation</h2><p class="sub">${text}</p><div class="actions"><button class="btn" data-close>Annuler</button><button class="btn ${danger ? 'danger' : 'gold'}" id="cfYes">Confirmer</button></div>`);
+  $('#cfYes', m).onclick = () => { closeModal(); onYes(); };
+}
+
+// ---------------- Accueil ----------------
+function renderHome() {
+  const players = users().filter(u => u.role === 'player' && !u.disabled).length;
+  const wars = list(W.wars).filter(w => w.status === 'active').length;
+  $('#homeStats').innerHTML = [[countries().length, 'Nations'], [players, 'Joueurs'], [new Date(now()).getUTCFullYear(), 'Année'], [wars, 'Guerres en cours']]
+    .map(([v, l]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join('');
+  const news = list(W.news).sort((a, b) => b.time - a.time).slice(0, 4);
+  $('#homeNews').innerHTML = news.length ? news.map(n => { const c = country(n.author); return `<div class="item"><div class="date">${fmtShortDate(n.time)}</div><div><div class="t">${esc(n.title)}</div><div class="s">${c ? esc(c.name) : 'Communiqué officiel'}</div></div></div>`; }).join('') : '<div class="empty">Aucune dépêche pour l\'instant.</div>';
+  const cs = countries();
+  $('#homeNations').innerHTML = cs.length ? cs.slice(0, 12).map(c => `<div class="ns-item" data-cid="${c.id}"><div class="f">${flagSVG(c.flag)}</div><div>${esc(c.name)}</div></div>`).join('') : '<div class="empty" style="grid-column:1/-1">Aucune nation fondée. Les administrateurs créent les pays et leurs comptes.</div>';
+  $$('#homeNations [data-cid]').forEach(el => el.onclick = () => openCountryDetail(el.dataset.cid));
+}
+
+// ---------------- Nations ----------------
+function renderNations() {
+  const q = ($('#nationSearch').value || '').toLowerCase();
+  const l = countries().filter(c => (c.name + ' ' + c.official + ' ' + c.capital).toLowerCase().includes(q));
+  $('#nationGrid').innerHTML = l.length ? l.map(c => {
+    const atWar = list(W.wars).some(w => w.status === 'active' && (w.attacker === c.id || w.defender === c.id));
+    const acc = users().find(u => u.countryId === c.id && !u.disabled);
+    return `<div class="ncard" data-cid="${c.id}">
+      <div class="banner">${flagSVG(c.flag, 450, 180)}</div>
+      <div class="body">
+        <h3><span class="dot" style="background:${c.color}"></span>${esc(c.name)} ${atWar ? '<span title="En guerre">⚔️</span>' : ''} ${acc && isOnline(acc.uid) ? '<span title="En ligne" style="color:var(--green);font-size:12px">● en ligne</span>' : ''}</h3>
+        <div class="off">${esc(c.official)}</div>
+        <div class="mini">
+          <div><span>Capitale</span><br>${esc(c.capital || '—')}</div>
+          <div><span>Régime</span><br>${esc(c.government)}</div>
+          <div><span>Population</span><br>${fmtNum(c.population)}</div>
+          <div><span>Fuseau</span><br>${fmtOffset(c.utcOffset || 0)}</div>
+        </div>
+      </div>
+    </div>`; }).join('') : '<div class="empty" style="grid-column:1/-1">Aucune nation trouvée.</div>';
+  $$('#nationGrid [data-cid]').forEach(el => el.onclick = () => openCountryDetail(el.dataset.cid));
+}
+function openCountryDetail(id) {
+  const c = country(id); if (!c) return;
+  const acc = users().find(u => u.countryId === id && !u.disabled);
+  const lt = now() + (c.utcOffset || 0) * 3600000;
+  const mc = myCountry();
+  const atWarWithMe = mc && list(W.wars).some(w => w.status === 'active' && ((w.attacker === mc.id && w.defender === id) || (w.defender === mc.id && w.attacker === id)));
+  const m = modal(`
+    <button class="close" data-close>✕</button>
+    <div class="detail-hero">
+      <div class="flag-big">${flagSVG(c.flag)}</div>
+      <div>
+        <div class="eyebrow">${esc(c.government)}</div>
+        <h2 style="font-size:30px">${esc(c.name)}</h2>
+        <div class="sub" style="margin-bottom:10px">${esc(c.official)}</div>
+        ${c.motto ? `<div style="font-family:Cinzel;color:var(--gold2);margin-bottom:10px">« ${esc(c.motto)} »</div>` : ''}
+        <div class="muted small">Heure locale : <b style="color:var(--text)">${fmtTime(lt, false)}</b> (${fmtOffset(c.utcOffset || 0)}) · ${fmtDate(lt)}</div>
+        <div class="muted small">Joueur : <b style="color:var(--text)">${acc ? esc(acc.username) + (isOnline(acc.uid) ? ' <span style="color:var(--green)">● en ligne</span>' : '') : '—'}</b></div>
+      </div>
+    </div>
+    <div class="dl">
+      <div><span>Capitale</span><span>${esc(c.capital || '—')}</span></div>
+      <div><span>Chef d'État</span><span>${esc((c.leaderTitle ? c.leaderTitle + ' ' : '') + (c.leader || '—'))}</span></div>
+      <div><span>Idéologie</span><span>${esc(c.ideology)}</span></div>
+      <div><span>Population</span><span>${fmtNum(c.population)}</span></div>
+      <div><span>Langue</span><span>${esc(c.language || '—')}</span></div>
+      <div><span>Religion</span><span>${esc(c.religion || '—')}</span></div>
+      <div><span>Monnaie</span><span>${esc(c.currency || '—')} ${c.currencyCode ? '(' + esc(c.currencyCode) + ')' : ''}</span></div>
+      <div><span>PIB</span><span>${fmtNum(c.gdp)} M</span></div>
+      <div><span>Armée de terre</span><span>${fmtNum(c.army)} soldats</span></div>
+      <div><span>Marine</span><span>${fmtNum(c.navy)} navires</span></div>
+      <div><span>Stabilité</span><span>${c.stability} %</span></div>
+      <div><span>Hymne</span><span>${esc(c.anthem || '—')}</span></div>
+    </div>
+    ${c.description ? `<h3 style="margin:20px 0 8px;color:var(--gold2);font-size:16px">Histoire</h3><div class="prose">${esc(c.description)}</div>` : ''}
+    ${c.relations ? `<h3 style="margin:20px 0 8px;color:var(--gold2);font-size:16px">Diplomatie</h3><div class="prose">${esc(c.relations)}</div>` : ''}
+    <div class="actions" style="margin-top:20px">
+      <button class="btn" id="cdMap">📍 Voir sur la carte</button>
+      ${mc && mc.id !== id && !atWarWithMe ? '<button class="btn danger" id="cdWar">⚔️ Déclarer la guerre</button>' : ''}
+      ${isAdmin() ? '<button class="btn gold" id="cdEdit">Modifier</button>' : ''}</div>`, { wide: true });
+  $('#cdMap', m).onclick = () => { closeModal(); go('map'); const cap = list(W.markers).find(k => k.countryId === id && k.type === 'capital'); if (cap) setTimeout(() => MapView.centerOn(cap.x, cap.y, 0.25), 60); else toast('Aucune capitale placée pour ce pays.', 'bad'); };
+  if ($('#cdWar', m)) $('#cdWar', m).onclick = () => { closeModal(); War.openDeclare(id); };
+  if (isAdmin()) $('#cdEdit', m).onclick = () => { closeModal(); openAdminCountry(id); };
+}
+
+// ---------------- Journal ----------------
+function renderNews() {
+  const l = list(W.news).sort((a, b) => b.time - a.time);
+  $('#newsList').innerHTML = l.map(n => {
+    const c = country(n.author);
+    const canDel = isAdmin() || (me && n.by === me.uid);
+    return `<div class="news-card">
+      ${c ? `<div class="nf">${flagSVG(c.flag)}</div>` : `<div class="nf official">${n.kind === 'war' ? '⚔️' : n.kind === 'battle' ? '💥' : n.kind === 'peace' ? '🕊️' : '📜'}</div>`}
+      <div style="flex:1">
+        <div class="meta">${fmtDate(n.time)} · ${c ? esc(c.name) : 'Communiqué officiel du monde'}</div>
+        <h3>${esc(n.title)}</h3><p>${esc(n.text)}</p>
+      </div>
+      ${canDel ? `<button class="icon-btn" data-del="${n.id}" title="Supprimer">🗑</button>` : ''}
+    </div>`;
+  }).join('') || '<div class="empty">Le journal est vide.</div>';
+  $$('#newsList [data-del]').forEach(b => b.onclick = () => confirmBox('Supprimer cette dépêche ?', () => Net.del('news/' + b.dataset.del).catch(fail)));
+}
+function postNews(title, text, kind = 'event', author = null) {
+  return Net.add('news', { time: now(), title, text, author, kind, by: me ? me.uid : null });
+}
+function openNewsEditor() {
+  const c = myCountry();
+  const m = modal(`<button class="close" data-close>✕</button><h2>Publier un communiqué</h2>
+    <div class="sub">Daté du ${fmtDate(now())} · ${c ? 'au nom de ' + esc(c.name) : 'communiqué officiel'}</div>
+    <div class="field"><label>Titre</label><input id="nwT" maxlength="120"></div>
+    <div class="field"><label>Texte</label><textarea id="nwX" rows="7"></textarea></div>
+    ${isAdmin() ? '<label class="check"><input type="checkbox" id="nwTl" checked> Ajouter à la frise chronologique</label>' : ''}
+    <div class="actions"><button class="btn" data-close>Annuler</button><button class="btn gold" id="nwGo">Publier</button></div>`);
+  $('#nwGo', m).onclick = async () => {
+    const title = $('#nwT', m).value.trim(); if (!title) return;
+    try {
+      await postNews(title, $('#nwX', m).value.trim(), 'event', c ? c.id : null);
+      if ($('#nwTl', m) && $('#nwTl', m).checked) await Timeline.add({ title, type: 'event', text: $('#nwX', m).value.trim() });
+      Net.log('Communiqué : ' + title); closeModal(); toast('Communiqué publié');
+    } catch (e) { fail(e); }
+  };
+}
+
+// ---------------- Éditeur de pays ----------------
+function getPath(o, p) { return p.split('.').reduce((a, k) => a == null ? a : a[k], o); }
+function setPath(o, p, v) { const ks = p.split('.'); const last = ks.pop(); const t = ks.reduce((a, k) => (a[k] = a[k] ?? {}), o); t[last] = v; }
+let editorTab = 'identity', editorDirty = false;
+
+function renderEditor(root, c, adminMode) {
+  if (!c) { root.innerHTML = '<div class="empty">Aucun pays.</div>'; return; }
+  const draft = JSON.parse(JSON.stringify(c)); delete draft.id;
+  const base = newCountry(c.name, c.color);
+  for (const k of Object.keys(base)) if (draft[k] === undefined) draft[k] = base[k];
+  draft.budget = { ...base.budget, ...(draft.budget || {}) }; draft.flag = { ...base.flag, ...(draft.flag || {}) };
+  editorDirty = false;
+  const tabs = [['identity', '🏛️ Identité'], ['flag', '🏳️ Drapeau'], ['gov', '⚖️ Gouvernement'], ['eco', '💰 Économie'], ['army', '⚔️ Armée'], ['society', '👥 Société & histoire']];
+  root.innerHTML = `
+    <div class="page-head"><div><div class="eyebrow">${adminMode ? "Administration · édition d'un pays" : 'Gouvernement de ta nation'}</div><h2>${esc(c.name)}</h2></div>
+      <div class="row">${adminMode ? '<button class="btn" id="edBack">← Retour</button>' : '<button class="btn" id="edPwd">🔑 Mon mot de passe</button>'}<button class="btn gold" id="edSave">💾 Enregistrer les changements</button></div></div>
+    <div class="editor">
+      <div class="editor-side">
+        <div class="flag-big" id="edFlag"></div>
+        <h2 id="edName"></h2><div class="off" id="edOff"></div>
+        <div class="kpis" id="edKpis"></div>
+      </div>
+      <div>
+        <div class="tabs" id="edTabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === editorTab ? 'active' : ''}">${l}</button>`).join('')}</div>
+        <div id="edBody"></div>
+      </div>
+    </div>`;
+  const preview = () => {
+    $('#edFlag', root).innerHTML = flagSVG(draft.flag);
+    $('#edName', root).textContent = draft.name; $('#edOff', root).textContent = draft.official;
+    const revenue = draft.gdp * draft.taxRate / 100;
+    const pc = draft.population ? draft.gdp * 1e6 / draft.population : 0;
+    const power = Math.round(draft.army / 1000 + draft.navy * 4 + draft.airforce * 2 + draft.budget.army * 3 + draft.industry * 2);
+    const lt = now() + draft.utcOffset * 3600000;
+    $('#edKpis', root).innerHTML = `
+      <div class="kpi"><b>${fmtNum(draft.population)}</b><span>Habitants</span></div>
+      <div class="kpi"><b>${fmtNum(draft.gdp)} M</b><span>PIB</span></div>
+      <div class="kpi"><b>${fmtNum(revenue)} M</b><span>Recettes / an</span></div>
+      <div class="kpi"><b>${fmtNum(pc)}</b><span>PIB / habitant</span></div>
+      <div class="kpi"><b>${fmtNum(power)}</b><span>Puissance militaire</span></div>
+      <div class="kpi"><b>${fmtTime(lt, false)}</b><span>Heure · ${fmtOffset(draft.utcOffset)}</span></div>
+      <div class="kpi" style="grid-column:1/-1"><span>Stabilité ${draft.stability} %</span><div class="meter"><i style="width:${draft.stability}%"></i></div><span style="margin-top:8px;display:block">Soutien populaire ${draft.approval} %</span><div class="meter"><i style="width:${draft.approval}%"></i></div></div>`;
+  };
+  const F = (k, label, type = 'text', extra = '') => {
+    const v = getPath(draft, k);
+    if (type === 'select') return `<div class="field"><label>${label}</label><select data-k="${k}">${extra.map(o => `<option ${o == v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></div>`;
+    if (type === 'textarea') return `<div class="field"><label>${label}</label><textarea data-k="${k}" rows="8">${esc(v)}</textarea></div>`;
+    return `<div class="field"><label>${label}</label><input data-k="${k}" type="${type}" value="${esc(v)}" ${extra}></div>`;
+  };
+  const SL = (k, label, min, max, unit = '%') => `<div class="slider-row"><label>${label}</label><input type="range" data-k="${k}" min="${min}" max="${max}" value="${getPath(draft, k)}"><output data-o="${k}">${getPath(draft, k)}${unit}</output></div>`;
+  const tzOpts = []; for (let o = -12; o <= 14; o += 0.5) tzOpts.push(o);
+  const body = () => {
+    const b = $('#edBody', root);
+    if (editorTab === 'identity') b.innerHTML = `<div class="card"><h3>Identité de la nation</h3>
+      <div class="grid2">${F('name', 'Nom court')}${F('official', 'Nom officiel')}${F('capital', 'Capitale')}${F('demonym', 'Gentilé (habitants)')}${F('motto', 'Devise')}${F('anthem', 'Hymne national')}${F('founded', 'Année de fondation')}
+      <div class="field"><label>Fuseau horaire du pays</label><select data-k="utcOffset" data-num>${tzOpts.map(o => `<option value="${o}" ${o == draft.utcOffset ? 'selected' : ''}>${fmtOffset(o)}</option>`).join('')}</select></div></div>
+      <div class="color-row"><div class="field"><label>Couleur sur la carte</label><input type="color" data-k="color" value="${draft.color}" ${adminMode ? '' : 'disabled'}></div>
+      <p class="muted small" style="align-self:flex-end;max-width:420px">${adminMode ? 'Couleur du territoire sur la carte politique (repeins les frontières si tu la changes).' : "La couleur du territoire est fixée par l'administrateur."}</p></div></div>`;
+    if (editorTab === 'flag') b.innerHTML = `<div class="card"><h3>Motif du drapeau</h3>
+      <div class="flag-patterns">${FLAG_PATTERNS.map(p => `<button data-pat="${p}" class="${draft.flag.pattern === p && !draft.flag.image ? 'active' : ''}">${flagSVG({ pattern: p, colors: draft.flag.colors }, 90, 60)}</button>`).join('')}</div>
+      <div class="color-row">${[0, 1, 2].map(i => `<div class="field"><label>Couleur ${i + 1}</label><input type="color" data-k="flag.colors.${i}" value="${draft.flag.colors[i]}"></div>`).join('')}
+      <div class="field"><label>Couleur emblème</label><input type="color" data-k="flag.emblemColor" value="${draft.flag.emblemColor}"></div></div>
+      <h3>Emblème</h3><div class="emblems">${EMBLEMS.map(e => `<button data-emb="${e}" class="${draft.flag.emblem === e ? 'active' : ''}">${e || '∅'}</button>`).join('')}</div>
+      <h3>Ou importer ton propre drapeau</h3>
+      <div class="row"><input type="file" id="flagFile" accept="image/*" class="hidden"><button class="btn" id="flagUp">🖼️ Choisir une image…</button>${draft.flag.image ? '<button class="btn danger" id="flagRm">Retirer l\'image</button>' : ''}</div></div>`;
+    if (editorTab === 'gov') b.innerHTML = `<div class="card"><h3>Pouvoir et institutions</h3><div class="grid2">
+      ${F('government', 'Type de régime', 'select', GOVERNMENTS)}${F('ideology', 'Idéologie dominante', 'select', IDEOLOGIES)}
+      ${F('leaderTitle', 'Titre du dirigeant')}${F('leader', 'Nom du dirigeant')}</div>
+      ${SL('stability', 'Stabilité', 0, 100)}${SL('approval', 'Soutien populaire', 0, 100)}</div>
+      <div class="card"><h3>Diplomatie</h3>${F('relations', 'Alliances, rivalités, traités…', 'textarea')}</div>`;
+    if (editorTab === 'eco') {
+      const tot = Object.values(draft.budget).reduce((a, x) => a + +x, 0);
+      b.innerHTML = `<div class="card"><h3>Économie</h3><div class="grid3">
+        ${F('currency', 'Monnaie')}${F('currencyCode', 'Code (ex. ORL)')}${F('gdp', 'PIB (millions)', 'number', 'min="0"')}
+        ${F('treasury', 'Trésor (millions)', 'number')}${F('debt', 'Dette (millions)', 'number', 'min="0"')}${F('inflation', 'Inflation (%)', 'number', 'step="0.1"')}</div>
+        ${SL('taxRate', "Taux d'imposition", 0, 90)}${SL('industry', 'Industrialisation', 0, 100)}</div>
+        <div class="card"><h3>Répartition du budget <span class="muted small" id="budTot" style="font-family:Inter;margin-left:8px;color:${tot === 100 ? 'var(--green)' : 'var(--red)'}">total ${tot} %</span></h3>
+        ${SL('budget.army', '⚔️ Défense', 0, 100)}${SL('budget.education', '🎓 Éducation', 0, 100)}${SL('budget.health', '⚕️ Santé', 0, 100)}${SL('budget.infra', '🛤️ Infrastructures', 0, 100)}${SL('budget.admin', '🏛️ Administration', 0, 100)}${SL('budget.research', '🔬 Recherche', 0, 100)}
+        <button class="btn small" id="budNorm">Équilibrer à 100 %</button></div>`;
+    }
+    if (editorTab === 'army') b.innerHTML = `<div class="card"><h3>Forces armées</h3><div class="grid3">
+      ${F('army', 'Armée de terre (soldats)', 'number', 'min="0"')}${F('navy', 'Marine (navires)', 'number', 'min="0"')}${F('airforce', 'Aviation (appareils)', 'number', 'min="0"')}</div>
+      <label class="check"><input type="checkbox" data-k="conscription" ${draft.conscription ? 'checked' : ''}> Service militaire obligatoire</label>
+      <p class="muted small">La taille de l'armée détermine le nombre d'unités dans les batailles (1 bataillon ≈ 10 000 soldats, max 40).</p></div>`;
+    if (editorTab === 'society') b.innerHTML = `<div class="card"><h3>Peuple</h3><div class="grid3">
+      ${F('population', 'Population', 'number', 'min="0"')}${F('language', 'Langue officielle')}${F('religion', "Religion d'État")}</div>
+      ${SL('literacy', 'Alphabétisation', 0, 100)}</div>
+      <div class="card"><h3>Histoire et description</h3>${F('description', "Raconte l'histoire de ta nation", 'textarea')}</div>`;
+    $$('[data-k]', b).forEach(el => {
+      const ev = el.type === 'range' || el.type === 'color' || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? 'input' : 'change';
+      el.addEventListener(ev, () => {
+        let v = el.type === 'checkbox' ? el.checked : el.value;
+        if (el.type === 'number' || el.type === 'range' || el.dataset.num !== undefined) v = parseFloat(v) || 0;
+        setPath(draft, el.dataset.k, v); editorDirty = true;
+        const o = $(`[data-o="${el.dataset.k}"]`, b); if (o) o.textContent = v + '%';
+        if (el.dataset.k.startsWith('budget.')) { const tot = Object.values(draft.budget).reduce((a, x) => a + +x, 0); const t = $('#budTot', b); t.textContent = 'total ' + tot + ' %'; t.style.color = tot === 100 ? 'var(--green)' : 'var(--red)'; }
+        if (el.dataset.k.startsWith('flag.colors')) $$('.flag-patterns button', b).forEach(btn => btn.innerHTML = flagSVG({ pattern: btn.dataset.pat, colors: draft.flag.colors }, 90, 60));
+        preview();
+      });
+    });
+    $$('[data-pat]', b).forEach(el => el.onclick = () => { draft.flag.pattern = el.dataset.pat; draft.flag.image = ''; editorDirty = true; body(); preview(); });
+    $$('[data-emb]', b).forEach(el => el.onclick = () => { draft.flag.emblem = el.dataset.emb; editorDirty = true; $$('[data-emb]', b).forEach(x => x.classList.toggle('active', x === el)); preview(); });
+    const up = $('#flagUp', b); if (up) { up.onclick = () => $('#flagFile', b).click(); $('#flagFile', b).onchange = e => { const f = e.target.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => resizeImage(r.result, 450, 300).then(url => { draft.flag.image = url; editorDirty = true; body(); preview(); }); r.readAsDataURL(f); }; }
+    const rm = $('#flagRm', b); if (rm) rm.onclick = () => { draft.flag.image = ''; editorDirty = true; body(); preview(); };
+    const bn = $('#budNorm', b); if (bn) bn.onclick = () => { const tot = Object.values(draft.budget).reduce((a, x) => a + +x, 0) || 1; let acc = 0; const ks = Object.keys(draft.budget); ks.forEach((k, i) => { draft.budget[k] = i === ks.length - 1 ? 100 - acc : Math.round(draft.budget[k] / tot * 100); acc += draft.budget[k]; }); editorDirty = true; body(); preview(); };
+  };
+  $$('#edTabs button', root).forEach(btn => btn.onclick = () => { editorTab = btn.dataset.t; $$('#edTabs button', root).forEach(x => x.classList.toggle('active', x === btn)); body(); });
+  $('#edSave', root).onclick = async () => {
+    try { await Net.put('countries/' + c.id, draft); editorDirty = false; Net.log('Pays modifié : ' + draft.name); toast('Changements enregistrés pour ' + draft.name); applySession(); }
+    catch (e) { fail(e); }
+  };
+  const back = $('#edBack', root); if (back) back.onclick = () => { editorDirty = false; renderAdmin(); };
+  const pw = $('#edPwd', root); if (pw) pw.onclick = openChangePassword;
+  body(); preview();
+}
+function openChangePassword() {
+  const m = modal(`<button class="close" data-close>✕</button><h2>Changer mon mot de passe</h2><div class="field"><label>Nouveau mot de passe</label><input id="cpN" type="password"></div><div class="actions"><button class="btn" data-close>Annuler</button><button class="btn gold" id="cpGo">Valider</button></div>`);
+  $('#cpGo', m).onclick = async () => { try { await Net.changeMyPassword($('#cpN', m).value); closeModal(); toast('Mot de passe changé'); } catch (e) { if (String(e.code).includes('recent-login')) toast('Reconnecte-toi puis réessaie.', 'bad'); else fail(e); } };
+}
+function resizeImage(url, mw, mh) {
+  return new Promise(res => { const im = new Image(); im.onload = () => { const k = Math.min(1, mw / im.width, mh / im.height); const c = document.createElement('canvas'); c.width = im.width * k; c.height = im.height * k; c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); res(c.toDataURL('image/png')); }; im.src = url; });
+}
+
+// ---------------- Administration ----------------
+let adminTab = 'accounts';
+function renderAdmin() {
+  const b = $('#adminBody'); if (!b || !isAdmin()) return;
+  if (adminTab === 'accounts') {
+    const used = new Set(countries().map(c => (c.color || '').toLowerCase()));
+    const free = MAP_PALETTE.filter(c => !used.has(c));
+    const unassigned = countries().filter(c => !users().some(u => u.countryId === c.id && !u.disabled));
+    b.innerHTML = `
+      <div class="card"><h3>➕ Créer un compte</h3>
+        <div class="grid3">
+          <div class="field"><label>Identifiant</label><input id="naUser" autocomplete="off"></div>
+          <div class="field"><label>Mot de passe (6 min.)</label><input id="naPwd" autocomplete="off"></div>
+          <div class="field"><label>Rôle</label><select id="naRole"><option value="player">Pays (joueur normal)</option><option value="admin">Administrateur</option></select></div>
+        </div>
+        <div class="grid3" id="naCountryBox">
+          <div class="field"><label>Pays</label><select id="naMode"><option value="new">Créer un nouveau pays</option>${unassigned.map(c => `<option value="${c.id}">Lier à : ${esc(c.name)}</option>`).join('')}</select></div>
+          <div class="field" id="naNameF"><label>Nom du nouveau pays</label><input id="naName"></div>
+          <div class="field" id="naColF"><label>Couleur sur la carte</label><input type="color" id="naColor" value="${free[0] || '#c0392b'}"></div>
+        </div>
+        <button class="btn gold" id="naGo">Créer le compte</button>
+      </div>
+      ${free.length ? `<div class="card"><h3>🗺️ Territoires de la carte sans pays (${free.length})</h3>
+        <p class="muted small" style="margin-top:-8px">Chaque couleur de la carte de 1880 peut devenir un pays : clique sur une couleur pour la nommer.</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px">${free.map(c => `<button class="sw-btn" data-free="${c}" title="${c}" style="width:34px;height:26px;border-radius:6px;border:1px solid rgba(255,255,255,.25);background:${c}"></button>`).join('')}</div></div>` : ''}
+      <div class="card"><h3>👥 Comptes (${users().filter(u => !u.disabled).length})</h3>
+        <table class="tbl"><tr><th>Identifiant</th><th>Rôle</th><th>Pays</th><th>Statut</th><th></th></tr>
+        ${users().filter(u => !u.disabled).map(a => { const c = country(a.countryId); return `<tr>
+          <td><b>${esc(a.username)}</b></td><td><span class="badge ${a.role}">${a.role === 'admin' ? 'ADMIN' : 'PAYS'}</span></td>
+          <td>${c ? `<span class="tf">${flagSVG(c.flag)}</span>${esc(c.name)}` : '<span class="muted">—</span>'}</td>
+          <td>${isOnline(a.uid) ? '<span style="color:var(--green)">● en ligne</span>' : '<span class="muted">hors ligne</span>'}</td>
+          <td style="text-align:right">${a.role === 'player' ? `<select class="btn small" data-link="${a.uid}"><option value="">Changer de pays…</option>${countries().map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select>` : ''} ${a.uid !== me.uid ? `<button class="btn small danger" data-delacc="${a.uid}">Désactiver</button>` : ''}</td></tr>`; }).join('')}
+        </table><p class="muted small">Un joueur change lui-même son mot de passe depuis « Mon pays ».</p></div>
+      <div class="card"><h3>🏳️ Pays (${countries().length})</h3>
+        ${countries().length ? `<table class="tbl"><tr><th>Nation</th><th>Régime</th><th>Population</th><th>Fuseau</th><th>Joueur</th><th></th></tr>
+        ${countries().map(c => { const a = users().find(x => x.countryId === c.id && !x.disabled); return `<tr>
+          <td><span class="tf">${flagSVG(c.flag)}</span><b>${esc(c.name)}</b> <span class="dot" style="background:${c.color};margin-left:6px"></span></td>
+          <td class="muted">${esc(c.government)}</td><td>${fmtNum(c.population)}</td><td>${fmtOffset(c.utcOffset || 0)}</td><td>${a ? esc(a.username) : '<span class="muted">libre</span>'}</td>
+          <td style="text-align:right"><button class="btn small" data-editc="${c.id}">✏️ Modifier</button> <button class="btn small danger" data-delc="${c.id}">Supprimer</button></td></tr>`; }).join('')}</table>` : '<div class="empty">Aucun pays.</div>'}
+        <button class="btn" id="ncOnly" style="margin-top:14px">➕ Créer un pays sans joueur (PNJ)</button></div>`;
+    const syncMode = () => { const isP = $('#naRole').value === 'player'; $('#naCountryBox').classList.toggle('hidden', !isP); const nw = $('#naMode').value === 'new'; $('#naNameF').classList.toggle('hidden', !nw); $('#naColF').classList.toggle('hidden', !nw); };
+    $('#naRole').onchange = syncMode; $('#naMode').onchange = syncMode; syncMode();
+    $('#naGo').onclick = async () => {
+      const u = $('#naUser').value.trim(), p = $('#naPwd').value, role = $('#naRole').value;
+      if (!u || p.length < 6) return toast('Identifiant et mot de passe (6 caractères min.) requis', 'bad');
+      $('#naGo').disabled = true;
+      try {
+        let countryId = null;
+        if (role === 'player') {
+          if ($('#naMode').value === 'new') {
+            const name = $('#naName').value.trim(); if (!name) { $('#naGo').disabled = false; return toast('Donne un nom au pays', 'bad'); }
+            const c = newCountry(name, $('#naColor').value); countryId = c.id; delete c.id;
+            await Net.put('countries/' + countryId, c); Net.log('Pays fondé : ' + name);
+          } else countryId = $('#naMode').value;
+        }
+        await Net.createAccount(u, p, role, countryId);
+        Net.log('Compte créé : ' + u); toast('Compte « ' + u + ' » créé');
+      } catch (e) { fail(e); }
+      $('#naGo').disabled = false; renderAdmin();
+    };
+    $$('[data-free]').forEach(el => el.onclick = () => quickCountryFromColor(el.dataset.free));
+    $$('[data-link]').forEach(el => el.onchange = () => { if (!el.value) return; Net.patch('users/' + el.dataset.link, { countryId: el.value }).then(() => toast('Pays du joueur modifié')).catch(fail); });
+    $$('[data-delacc]').forEach(el => el.onclick = () => { const a = W.users[el.dataset.delacc]; confirmBox(`Désactiver le compte <b>${esc(a.username)}</b> ? Il ne pourra plus se connecter (son pays est conservé).`, () => Net.patch('users/' + el.dataset.delacc, { disabled: true, countryId: null }).then(() => Net.log('Compte désactivé : ' + a.username)).catch(fail)); });
+    $$('[data-editc]').forEach(el => el.onclick = () => openAdminCountry(el.dataset.editc));
+    $$('[data-delc]').forEach(el => el.onclick = () => { const c = country(el.dataset.delc); confirmBox(`Supprimer la nation <b>${esc(c.name)}</b> ? Ses villes seront supprimées. Le territoire peint reste sur la carte.`, async () => {
+      const upd = { ['countries/' + c.id]: null };
+      for (const mk of list(W.markers)) if (mk.countryId === c.id) upd['markers/' + mk.id] = null;
+      for (const u of users()) if (u.countryId === c.id) upd['users/' + u.uid + '/countryId'] = null;
+      await Net.multi(upd).catch(fail); Net.log('Pays supprimé : ' + c.name);
+    }); });
+    $('#ncOnly').onclick = () => quickCountryFromColor(free[0] || '#c0392b');
+  }
+  if (adminTab === 'time') {
+    const t = now(); const d = new Date(t);
+    const dateVal = `${String(d.getUTCFullYear()).padStart(4, '0')}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+    const rp = !!(W.world && W.world.rp), sp = W.world && W.world.clock ? W.world.clock.speed : 1;
+    b.innerHTML = `
+      <div class="card"><h3>🕰️ Heure actuelle du monde</h3><div class="time-big" id="adm-now">${fmtDate(t, true)}<br>${fmtTime(t)} UTC+0</div>
+        <p class="muted" style="margin-bottom:0">Le temps avance en continu pour tout le monde : <b>1 h en jeu = 1 h réelle</b>. Pendant une session RP, il passe à <b>×5</b>.</p></div>
+      <div class="card"><h3>🎭 Session RP</h3>
+        <p class="muted" style="margin-top:-6px">${rp ? '<b style="color:#ff9a94">Une session RP est en cours</b> : le temps avance 5 fois plus vite.' : 'Aucune session RP en cours.'}</p>
+        <div class="row" style="gap:8px">${rp ? '<button class="btn" id="rpStop">⏹ Terminer la session RP (retour ×1)</button>' : '<button class="btn gold" id="rpStart">▶ Lancer une session RP (×5)</button>'}
+        ${sp === 0 ? '<button class="btn" id="tResume">▶ Reprendre le temps</button>' : '<button class="btn danger" id="tPause">⏸ Mettre le temps en pause</button>'}</div></div>
+      <div class="card"><h3>📅 Changer la date et l'heure (UTC+0)</h3>
+        <div class="grid3"><div class="field"><label>Date</label><input type="date" id="tDate" value="${dateVal}"></div>
+        <div class="field"><label>Heure</label><input type="time" id="tTime" step="1" value="${fmtTime(t)}"></div>
+        <div class="field"><label>&nbsp;</label><button class="btn gold" id="tSet">Appliquer</button></div></div>
+        <div class="row" style="flex-wrap:wrap;gap:8px">
+          ${[['+1 heure', 3600e3], ['+6 heures', 6 * 3600e3], ['+1 jour', 864e5], ['+1 semaine', 7 * 864e5]].map(([l, v]) => `<button class="btn small" data-add="${v}">${l}</button>`).join('')}
+          <button class="btn small" data-mon="1">+1 mois</button><button class="btn small" data-yr="1">+1 an</button>
+          <button class="btn small danger" id="tReset">Revenir au 1er janvier 1880</button>
+        </div></div>`;
+    const curSpeed = () => (W.world && W.world.rp) ? SPEED_RP : SPEED_NORMAL;
+    const setT = async (ms, msg) => { try { await Net.setClock(ms, sp === 0 ? 0 : curSpeed()); Net.log(msg || ('Date réglée : ' + fmtDate(ms) + ' ' + fmtTime(ms))); toast('Date du monde mise à jour'); } catch (e) { fail(e); } };
+    $('#tSet').onclick = () => {
+      const [y, mo, da] = $('#tDate').value.split('-').map(Number); const [h, mi, se] = ($('#tTime').value || '0:0:0').split(':').map(Number);
+      const dt = new Date(0); dt.setUTCFullYear(y, mo - 1, da); dt.setUTCHours(h || 0, mi || 0, se || 0, 0); setT(dt.getTime());
+    };
+    $$('[data-add]').forEach(el => el.onclick = () => setT(now() + +el.dataset.add));
+    $$('[data-mon]').forEach(el => el.onclick = () => { const d = new Date(now()); d.setUTCMonth(d.getUTCMonth() + 1); setT(d.getTime()); });
+    $$('[data-yr]').forEach(el => el.onclick = () => { const d = new Date(now()); d.setUTCFullYear(d.getUTCFullYear() + 1); setT(d.getTime()); });
+    $('#tReset').onclick = () => confirmBox('Remettre le monde au 1er janvier 1880, 00:00 ?', () => setT(EPOCH_1880, 'Date remise à 1880'));
+    const rpSet = async (on) => { try { await Net.patch('world', { rp: on }); await Net.setClock(now(), on ? SPEED_RP : SPEED_NORMAL); Net.log(on ? 'Session RP lancée (×5)' : 'Session RP terminée'); if (on) Timeline.add({ title: 'Session RP', type: 'rp' }); toast(on ? 'Session RP lancée : le temps passe ×5' : 'Session RP terminée'); } catch (e) { fail(e); } };
+    if ($('#rpStart')) $('#rpStart').onclick = () => rpSet(true);
+    if ($('#rpStop')) $('#rpStop').onclick = () => rpSet(false);
+    if ($('#tPause')) $('#tPause').onclick = () => Net.setClock(now(), 0).then(() => Net.log('Temps en pause')).catch(fail);
+    if ($('#tResume')) $('#tResume').onclick = () => Net.setClock(now(), curSpeed()).then(() => Net.log('Temps repris')).catch(fail);
+  }
+  if (adminTab === 'world') {
+    b.innerHTML = `
+      <div class="card"><h3>🗺️ Carte du monde</h3>
+        <div class="dl" style="margin-bottom:16px"><div><span>Dimensions</span><span>40 000 × 20 000 px</span></div><div><span>Total</span><span>800 000 000 pixels</span></div>
+        <div><span>Blocs politiques</span><span>${MapView.chunksOf('political').size}</span></div><div><span>Villes & lieux</span><span>${list(W.markers).length}</span></div>
+        <div><span>Carte de 1880 chargée</span><span>${W.meta && W.meta.seeded ? 'oui' : 'non'}</span></div><div><span>Version de l'app</span><span>${esc(APP_VERSION || '—')}</span></div></div>
+        <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn gold" id="wSeed">${W.meta && W.meta.seeded ? '↺ Recharger la carte politique de 1880' : '⬆️ Charger la carte politique de 1880'}</button><button class="btn" id="wUpd">🔄 Chercher une mise à jour</button></div></div>
+      <div class="card"><h3>🔐 Mon compte administrateur</h3><button class="btn" id="adPw">🔑 Changer mon mot de passe</button></div>`;
+    $('#wSeed').onclick = () => confirmBox('Envoyer les frontières de la carte de 1880 sur le serveur ? Cela remplace le calque politique actuel aux endroits concernés.', seedPolitical, false);
+    $('#wUpd').onclick = async () => { if (window.orealis) { const ok = await window.orealis.checkUpdate(); toast(ok ? 'Recherche lancée…' : 'Mises à jour disponibles uniquement dans la version installée', ok ? 'ok' : 'bad'); } };
+    $('#adPw').onclick = openChangePassword;
+  }
+  if (adminTab === 'log') {
+    b.innerHTML = `<div class="card"><h3>📜 Registre des actions</h3><div class="log" id="logBox">Chargement…</div></div>`;
+    Net.F.get(Net.F.query(Net.R('log'), Net.F.limitToLast(300))).then(s => {
+      const l = Object.values(s.val() || {}).sort((a, b) => b.at - a.at);
+      $('#logBox').innerHTML = l.map(e => `<div><span>${new Date(e.at).toLocaleString('fr-FR')}</span><span style="color:var(--muted)">${fmtShortDate(e.wt)}</span> <b>${esc(e.by)}</b> — ${esc(e.msg)}</div>`).join('') || 'Vide';
+    }).catch(fail);
+  }
+}
+function quickCountryFromColor(color) {
+  const m = modal(`<h2>Nouveau pays</h2><div class="sub">Pays lié à la couleur <span class="dot" style="background:${color}"></span>${color} sur la carte.</div><div class="field"><label>Nom</label><input id="ncN"></div><div class="field"><label>Couleur</label><input type="color" id="ncC" value="${color}"></div><div class="actions"><button class="btn" data-close>Annuler</button><button class="btn gold" id="ncGo">Créer</button></div>`);
+  setTimeout(() => $('#ncN', m).focus(), 40);
+  $('#ncGo', m).onclick = async () => { const n = $('#ncN', m).value.trim(); if (!n) return; const c = newCountry(n, $('#ncC', m).value); const id = c.id; delete c.id; c.official = n; try { await Net.put('countries/' + id, c); Net.log('Pays fondé : ' + n); closeModal(); toast('Pays « ' + n + ' » créé'); } catch (e) { fail(e); } };
+}
+function openAdminCountry(id) { go('admin'); renderEditor($('#adminBody'), country(id), true); }
+
+// ---------------- Carte : panneau d'outils ----------------
+function brushFromSlider(v) { return Math.round(Math.pow(2, v / 100 * Math.log2(3000))); }
+function setBrushSlider(v) { v = Math.max(0, Math.min(100, v)); $('#brushSize').value = v; const px = brushFromSlider(v); MapView.setBrush(px); $('#brushVal').textContent = fmtNum(px) + ' px'; }
+function selectTool(t) {
+  if (t === 'fit') return MapView.fit();
+  const btn = $(`#toolButtons [data-tool="${t}"]`); if (!btn || btn.disabled) return;
+  MapView.setTool(t); $$('#toolButtons button').forEach(b => b.classList.toggle('active', b === btn));
+  if (t !== 'info') $('#mapInfo').classList.add('hidden');
+}
+function bindMap() {
+  $$('#toolButtons button').forEach(b => b.onclick = () => selectTool(b.dataset.tool));
+  $$('#layerSeg button').forEach(b => b.onclick = () => { if (b.disabled) return; MapView.setLayer(b.dataset.layer); $$('#layerSeg button').forEach(x => x.classList.toggle('active', x === b)); refreshMapPanel(); });
+  $('#brushSize').oninput = e => setBrushSlider(+e.target.value);
+  $('#brushOpacity').oninput = e => { MapView.setOpacity(e.target.value / 100); $('#opacityVal').textContent = e.target.value + ' %'; };
+  $('#brushSoft').onchange = e => MapView.setSoft(e.target.checked);
+  $('#polAlpha').oninput = e => { MapView.setPolAlpha(e.target.value / 100); $('#polAlphaVal').textContent = e.target.value + ' %'; };
+  $('#customColor').oninput = e => { MapView.setColor(e.target.value); $$('#palette .sw').forEach(s => s.classList.remove('active')); $('#colorHint').textContent = e.target.value; };
+  $$('[data-show]').forEach(c => c.onchange = () => { MapView.setShow(c.dataset.show, c.checked); if (c.dataset.show === 'terrain') updateLegend(); });
+  MapView.setShow('grid', false);
+  $('#undoBtn').onclick = () => MapView.undo(); $('#redoBtn').onclick = () => MapView.redo();
+  $('#zoomIn').onclick = () => MapView.zoomBy(1.5); $('#zoomOut').onclick = () => MapView.zoomBy(1 / 1.5); $('#zoomFit').onclick = () => MapView.fit();
+  setBrushSlider(60);
+  MapView.on('markers', () => list(W.markers));
+  MapView.on('time', () => now());
+  MapView.on('countryColor', id => (W.countries[id] || {}).color || '#888');
+  MapView.on('denied', () => toast(me ? "Tu n'as pas le droit de modifier ce calque." : 'Connecte-toi pour construire sur la carte.', 'bad'));
+  MapView.on('upload', (layer, key, data) => Net.writeChunk(layer, key, data));
+  MapView.on('changed', () => { const s = $('#syncState'); s.className = 'sync busy'; s.textContent = '● Envoi…'; });
+  MapView.on('synced', (left) => { const s = $('#syncState'); s.className = 'sync ' + (left ? 'busy' : 'ok'); s.textContent = left ? '● Envoi…' : '● Synchronisé'; });
+  MapView.on('hover', (w, s) => {
+    const inside = w.x >= 0 && w.y >= 0 && w.x <= WORLD_W && w.y <= WORLD_H;
+    const lat = latOfY(w.y, w.x), lon = lonOfX(w.x), tz = tzOfX(w.x);
+    $('#hudCoords').textContent = inside ? `x ${fmtNum(w.x)} · y ${fmtNum(w.y)}` : 'hors carte';
+    $('#hudLatLon').textContent = `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(2)}°${lon >= 0 ? 'E' : 'O'}`;
+    $('#hudTz').textContent = fmtOffset(tz);
+    $('#hudTime').textContent = 'heure locale ' + fmtTime(now() + tz * 3600000, false);
+    $('#hudZoom').textContent = 'zoom ' + (s >= 1 ? '×' + s.toFixed(1) : (s * 100).toFixed(s < 0.1 ? 2 : 1) + ' %');
+  });
+  MapView.on('pick', (col, layer) => {
+    if (layer === 'terrain') { const t = nearestTerrain(col); setPaletteColor(t.color); toast('Terrain : ' + t.name); }
+    else { setPaletteColor(col); const c = countryByColor(col); toast(c ? 'Couleur de ' + c.name : 'Couleur ' + col); }
+  });
+  MapView.on('info', info => showInfo(info));
+  MapView.on('marker', (w, existing) => openMarkerEditor(w, existing, 'marker'));
+  MapView.on('text', (w, existing) => openMarkerEditor(w, existing, 'text'));
+}
+function rgbOf(h) { return [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)); }
+function nearestTerrain(hex) {
+  const a = rgbOf(hex); let best = TERRAINS[0], bd = 1e9;
+  for (const t of TERRAINS) { const b = rgbOf(t.color); const d = (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2; if (d < bd) { bd = d; best = t; } }
+  return best;
+}
+function countryByColor(hex) {
+  if (!hex) return null;
+  const a = rgbOf(hex); let best = null, bd = 700;
+  for (const c of countries()) { const b = rgbOf(c.color || '#000000'); const d = (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2; if (d < bd) { bd = d; best = c; } }
+  return best;
+}
+function setPaletteColor(col) { MapView.setColor(col); $('#customColor').value = col; $$('#palette .sw').forEach(s => s.classList.toggle('active', s.dataset.c === col)); }
+function refreshMapPanel() {
+  if (!$('#palette')) return;
+  const layer = MapView.getLayer(), admin = isAdmin(), mc = myCountry();
+  const can = l => admin || (mc && (l === 'political' || l === 'build'));
+  $$('#layerSeg button').forEach(b => { b.disabled = !can(b.dataset.layer); });
+  const paintTools = ['brush', 'line', 'poly', 'eraser', 'marker', 'text', 'picker'];
+  $$('#toolButtons button').forEach(b => { if (paintTools.includes(b.dataset.tool)) b.disabled = !me || me.role === 'none'; });
+  if ((!me || me.role === 'none') && paintTools.includes(MapView.getTool())) selectTool('pan');
+  const pal = $('#palette'); let html = '';
+  $('#customColor').parentElement.classList.toggle('hidden', layer === 'terrain' || (!admin && layer === 'political'));
+  if (layer === 'terrain') { $('#paletteTitle').textContent = 'Type de terrain'; html = TERRAINS.map(t => `<div class="sw" data-c="${t.color}" title="${t.name}" style="background:${t.color}"></div>`).join(''); }
+  else if (layer === 'political') {
+    $('#paletteTitle').textContent = admin ? 'Territoire de…' : 'Ton territoire';
+    const l = admin ? countries() : (mc ? [mc] : []);
+    html = l.map(c => `<div class="sw wide" data-c="${c.color}" style="background:${c.color}">${esc(c.name)}</div>`).join('') || '<div class="muted small" style="grid-column:1/-1">Aucun pays — crée-en dans Administration.</div>';
+    if (!admin && mc) MapView.setColor(mc.color);
+  } else { $('#paletteTitle').textContent = 'Couleur de construction'; html = BUILD_COLORS.map(c => `<div class="sw" data-c="${c}" style="background:${c}"></div>`).join(''); }
+  pal.innerHTML = html;
+  $$('.sw', pal).forEach(s => s.onclick = () => setPaletteColor(s.dataset.c));
+  const first = $('.sw', pal);
+  if (first && !$$('.sw', pal).some(s => s.dataset.c === MapView.getColor())) setPaletteColor(first.dataset.c);
+  else if (first) $$('.sw', pal).forEach(s => s.classList.toggle('active', s.dataset.c === MapView.getColor()));
+  $('#colorHint').textContent = layer === 'terrain' ? '' : 'Couleur libre';
+  updateLegend();
+}
+function updateLegend() {
+  const el = $('#mapLegend'); const show = MapView.getShow().terrain && MapView.getLayer() === 'terrain';
+  el.classList.toggle('hidden', !show);
+  if (show) el.innerHTML = '<div class="tg-title">Légende des terrains</div>' + TERRAINS.map(t => `<div class="lg"><i style="background:${t.color}"></i>${t.name}</div>`).join('');
+}
+function showInfo(info) {
+  const el = $('#mapInfo'); el.classList.remove('hidden');
+  const c = countryByColor(info.political);
+  const t = info.terrain ? nearestTerrain(info.terrain) : null;
+  const tz = c ? (c.utcOffset || 0) : tzOfX(info.x);
+  const lat = latOfY(info.y, info.x), lon = lonOfX(info.x);
+  const unclaimed = info.political && !c;
+  el.innerHTML = `
+    <button class="close icon-btn" id="miClose" style="position:absolute;right:22px;top:22px;z-index:3;background:rgba(6,11,24,.8)">✕</button>
+    ${c ? `<div class="flag-big" style="height:110px;aspect-ratio:auto;margin-bottom:12px">${flagSVG(c.flag)}</div>` : ''}
+    <h4>${info.marker ? esc(info.marker.name) : c ? esc(c.name) : unclaimed ? 'Territoire sans pays' : 'Terres libres'}</h4>
+    <div class="kv"><span>Souveraineté</span><span>${c ? esc(c.name) : unclaimed ? `<span class="dot" style="background:${info.political}"></span>${info.political}` : 'Aucune'}</span></div>
+    <div class="kv"><span>Terrain</span><span>${t ? t.name : 'Non défini'}</span></div>
+    <div class="kv"><span>Fuseau horaire</span><span>${fmtOffset(tz)}${c ? ' (pays)' : ''}</span></div>
+    <div class="kv"><span>Heure locale</span><span>${fmtTime(now() + tz * 3600000, false)}</span></div>
+    <div class="kv"><span>Coordonnées</span><span>${Math.abs(lat).toFixed(2)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(2)}°${lon >= 0 ? 'E' : 'O'}</span></div>
+    ${c ? `<button class="btn small" id="miSheet" style="width:100%;margin-top:10px">Fiche du pays</button>` : ''}
+    ${unclaimed && isAdmin() ? `<button class="btn small gold" id="miCreate" style="width:100%;margin-top:10px">Créer un pays avec cette couleur</button>` : ''}`;
+  $('#miClose', el).onclick = () => el.classList.add('hidden');
+  if (c) $('#miSheet', el).onclick = () => openCountryDetail(c.id);
+  if ($('#miCreate', el)) $('#miCreate', el).onclick = () => quickCountryFromColor(info.political);
+}
+function openMarkerEditor(w, existing, kind) {
+  if (!me || me.role === 'none') return;
+  if (existing && !isAdmin() && existing.countryId !== me.countryId) return toast('Ce lieu appartient à un autre pays.', 'bad');
+  kind = existing ? (existing.type === 'text' ? 'text' : 'marker') : kind;
+  const m0 = existing || { x: w.x, y: w.y, type: kind === 'text' ? 'text' : 'city', name: '', countryId: me.countryId || null, size: 400, color: '#ffffff', italic: false };
+  const cOpts = isAdmin() ? `<div class="field"><label>Pays</label><select id="mkC"><option value="">— Aucun —</option>${countries().map(c => `<option value="${c.id}" ${c.id === m0.countryId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>` : '';
+  const m = modal(kind === 'text' ? `
+    <button class="close" data-close>✕</button><h2>${existing ? 'Modifier le texte' : 'Ajouter un texte'}</h2><div class="sub">Nom de région, d'océan, de chaîne de montagnes…</div>
+    <div class="field"><label>Texte</label><input id="mkN" value="${esc(m0.name)}"></div>
+    <div class="grid2"><div class="field"><label>Taille (pixels de carte)</label><input id="mkS" type="number" min="20" max="8000" value="${m0.size}"></div>
+    <div class="field"><label>Couleur</label><input id="mkCol" type="color" value="${m0.color || '#ffffff'}"></div></div>
+    <label class="check"><input type="checkbox" id="mkI" ${m0.italic ? 'checked' : ''}> Italique (mers, océans)</label>${cOpts}
+    <div class="actions">${existing ? '<button class="btn danger" id="mkDel">Supprimer</button>' : ''}<button class="btn" data-close>Annuler</button><button class="btn gold" id="mkGo">Valider</button></div>` : `
+    <button class="close" data-close>✕</button><h2>${existing ? 'Modifier le lieu' : 'Nouveau lieu'}</h2><div class="sub">Position : ${fmtNum(m0.x)} , ${fmtNum(m0.y)}</div>
+    <div class="field"><label>Nom</label><input id="mkN" value="${esc(m0.name)}"></div>
+    <div class="field"><label>Type</label><select id="mkT">${MARKER_TYPES.map(t => `<option value="${t.id}" ${t.id === m0.type ? 'selected' : ''}>${t.icon} ${t.name}</option>`).join('')}</select></div>${cOpts}
+    <div class="actions">${existing ? '<button class="btn danger" id="mkDel">Supprimer</button>' : ''}<button class="btn" data-close>Annuler</button><button class="btn gold" id="mkGo">Valider</button></div>`);
+  setTimeout(() => $('#mkN', m).focus(), 30);
+  $('#mkGo', m).onclick = async () => {
+    const name = $('#mkN', m).value.trim(); if (!name) return;
+    const id = existing ? existing.id : Net.newKey('markers');
+    const mk = { x: m0.x, y: m0.y, name, countryId: isAdmin() ? ($('#mkC', m).value || null) : me.countryId || null };
+    const upd = {};
+    if (kind === 'text') Object.assign(mk, { type: 'text', size: +$('#mkS', m).value || 400, color: $('#mkCol', m).value, italic: $('#mkI', m).checked });
+    else {
+      mk.type = $('#mkT', m).value;
+      if (mk.type === 'capital' && mk.countryId) { for (const o of list(W.markers)) if (o.id !== id && o.countryId === mk.countryId && o.type === 'capital') upd['markers/' + o.id + '/type'] = 'city'; upd['countries/' + mk.countryId + '/capital'] = name; }
+    }
+    upd['markers/' + id] = mk;
+    try { await Net.multi(upd); Net.log((existing ? 'Lieu modifié : ' : 'Lieu ajouté : ') + name); closeModal(); } catch (e) { fail(e); }
+  };
+  const del = $('#mkDel', m); if (del) del.onclick = () => Net.del('markers/' + existing.id).then(() => { closeModal(); Net.log('Lieu supprimé : ' + existing.name); }).catch(fail);
+  $('#mkN', m).onkeydown = e => { if (e.key === 'Enter') $('#mkGo', m).click(); };
+}

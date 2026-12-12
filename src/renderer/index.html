@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Le Monde d'Orealis</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob: file:; img-src 'self' data: blob: file:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' data: https: wss:">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="topbar">
+  <div id="clock">
+    <div class="clock-date" id="clockDate">1er janvier 1880</div>
+    <div class="clock-utc"><span id="clockUtc">00:00:00</span> <span class="tag">UTC+0</span> <span id="clockSpeed" class="speed"></span><span id="rpBadge" class="rp-badge hidden">SESSION RP ×5</span></div>
+    <div class="clock-local" id="clockLocal">Connecte-toi pour voir l'heure de ton pays</div>
+  </div>
+  <nav id="nav">
+    <button data-page="home" class="active">Accueil</button>
+    <button data-page="map">Carte du monde</button>
+    <button data-page="nations">Nations</button>
+    <button data-page="news">Journal</button>
+    <button data-page="wars">Guerres <span id="warCount" class="nav-badge hidden"></span></button>
+    <button data-page="mycountry" class="need-player hidden">Mon pays</button>
+    <button data-page="admin" class="need-admin hidden">Administration</button>
+  </nav>
+  <div id="account">
+    <div id="onlineChip" class="online-chip" title="Joueurs en ligne"><i></i><span id="onlineCount">0</span></div>
+    <button id="loginBtn" class="btn gold">Se connecter</button>
+    <div id="userChip" class="hidden">
+      <div id="userFlag" class="chip-flag"></div>
+      <div class="chip-txt"><b id="userName"></b><small id="userRole"></small></div>
+      <button id="logoutBtn" class="icon-btn" title="Se déconnecter">⏻</button>
+    </div>
+  </div>
+</header>
+<div id="timeline">
+  <div class="tl-label">FRISE</div>
+  <canvas id="tlCanvas"></canvas>
+  <div class="tl-tools"><button id="tlZoomOut" title="Dézoomer">－</button><button id="tlZoomIn" title="Zoomer">＋</button><button id="tlAdd" class="need-admin hidden" title="Ajouter un événement">＋ Événement</button></div>
+  <div id="tlTip" class="hidden"></div>
+</div>
+<div id="updateBar" class="hidden"></div>
+<div id="netBanner" class="hidden">Connexion au serveur…</div>
+
+<main>
+  <!-- ACCUEIL -->
+  <section id="page-home" class="page active">
+    <canvas id="stars"></canvas>
+    <div class="hero">
+      <div class="hero-text">
+        <div class="eyebrow">Monde de jeu de rôle géopolitique</div>
+        <h1>Le Monde<br><span>d'Orealis</span></h1>
+        <p class="lead">Fonde ta nation, trace tes frontières, gouverne ton peuple et écris l'Histoire — à partir du <b>1er janvier 1880</b>.</p>
+        <div class="hero-cta">
+          <button class="btn gold big" data-goto="map">Explorer la carte</button>
+          <button class="btn ghost big" id="heroLogin">Rejoindre le monde</button>
+        </div>
+        <div class="stats" id="homeStats"></div>
+      </div>
+      <div class="hero-globe"><canvas id="globe" width="620" height="620"></canvas></div>
+    </div>
+    <div class="home-lower">
+      <div class="panel">
+        <div class="panel-head"><h3>Dernières dépêches</h3><button class="link" data-goto="news">Tout le journal →</button></div>
+        <div id="homeNews" class="news-mini"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Nations du monde</h3><button class="link" data-goto="nations">Toutes les nations →</button></div>
+        <div id="homeNations" class="nation-strip"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CARTE -->
+  <section id="page-map" class="page">
+    <canvas id="mapCanvas"></canvas>
+    <aside id="mapTools" class="glass">
+      <div class="tool-group">
+        <div class="tg-title">Outils</div>
+        <div class="tools" id="toolButtons">
+          <button data-tool="pan" class="active" title="Déplacer (Espace)">✋<span>Déplacer</span></button>
+          <button data-tool="info" title="Inspecter (I)">🔍<span>Inspecter</span></button>
+          <button data-tool="brush" title="Pinceau (B)">🖌️<span>Pinceau</span></button>
+          <button data-tool="line" title="Ligne (L)">📏<span>Ligne</span></button>
+          <button data-tool="poly" title="Polygone rempli (G) — clique les points, double-clic ou Entrée pour fermer">⬟<span>Polygone</span></button>
+          <button data-tool="eraser" title="Gomme (E)">🧽<span>Gomme</span></button>
+          <button data-tool="marker" title="Ville / lieu (V)">📍<span>Lieu</span></button>
+          <button data-tool="text" title="Texte (T)">🔤<span>Texte</span></button>
+          <button data-tool="picker" title="Pipette (P)">💧<span>Pipette</span></button>
+          <button data-tool="fit" title="Vue d'ensemble">🌍<span>Monde</span></button>
+        </div>
+      </div>
+      <div class="tool-group">
+        <div class="tg-title">Calque de construction</div>
+        <div class="seg" id="layerSeg">
+          <button data-layer="political" class="active">Politique</button>
+          <button data-layer="terrain">Terrain</button>
+          <button data-layer="build">Constructions</button>
+        </div>
+      </div>
+      <div class="tool-group">
+        <div class="tg-title">Pinceau <span id="brushVal" class="val">40 px</span></div>
+        <input type="range" id="brushSize" min="0" max="100" value="60">
+        <div class="tg-title">Opacité <span id="opacityVal" class="val">100 %</span></div>
+        <input type="range" id="brushOpacity" min="5" max="100" value="100">
+        <label class="check"><input type="checkbox" id="brushSoft"> Bords doux</label>
+      </div>
+      <div class="tool-group" id="paletteGroup">
+        <div class="tg-title" id="paletteTitle">Couleur</div>
+        <div id="palette" class="palette"></div>
+        <div class="row"><input type="color" id="customColor" value="#c0392b"><span class="muted small" id="colorHint">Couleur libre</span></div>
+      </div>
+      <div class="tool-group">
+        <div class="tg-title">Affichage</div>
+        <label class="check"><input type="checkbox" data-show="terrain" checked> Carte des terrains</label>
+        <label class="check"><input type="checkbox" data-show="political" checked> Frontières politiques</label>
+        <label class="check"><input type="checkbox" data-show="build" checked> Constructions</label>
+        <label class="check"><input type="checkbox" data-show="timezones"> Fuseaux horaires</label>
+        <label class="check"><input type="checkbox" data-show="markers" checked> Villes & textes</label>
+        <label class="check"><input type="checkbox" data-show="grid"> Méridiens / parallèles</label>
+        <div class="tg-title" style="margin-top:8px">Opacité des pays <span id="polAlphaVal" class="val">100 %</span></div>
+        <input type="range" id="polAlpha" min="0" max="100" value="100">
+      </div>
+      <div class="tool-row">
+        <button class="btn small" id="undoBtn" title="Ctrl+Z">↶ Annuler</button>
+        <button class="btn small" id="redoBtn" title="Ctrl+Y">↷ Rétablir</button>
+        <span id="syncState" class="sync ok">● Synchronisé</span>
+      </div>
+    </aside>
+    <div id="mapHud" class="glass">
+      <span id="hudCoords">x 0 · y 0</span>
+      <span id="hudLatLon">0°N 0°E</span>
+      <span id="hudTz">UTC+0</span>
+      <span id="hudTime">00:00</span>
+      <span id="hudZoom">zoom 1%</span>
+    </div>
+    <div id="mapLegend" class="glass hidden"></div>
+    <div id="mapZoom" class="glass">
+      <button id="zoomIn">＋</button><button id="zoomOut">－</button><button id="zoomFit" title="Vue d'ensemble">⤢</button>
+    </div>
+    <canvas id="minimap" class="glass" width="280" height="112"></canvas>
+    <div id="mapInfo" class="glass hidden"></div>
+    <div id="mapBanner" class="glass hidden"></div>
+  </section>
+
+  <!-- NATIONS -->
+  <section id="page-nations" class="page scroll">
+    <div class="page-head">
+      <div><div class="eyebrow">Atlas diplomatique</div><h2>Les nations d'Orealis</h2></div>
+      <input id="nationSearch" class="search" placeholder="Rechercher une nation…">
+    </div>
+    <div id="nationGrid" class="nation-grid"></div>
+  </section>
+
+  <!-- JOURNAL -->
+  <section id="page-news" class="page scroll">
+    <div class="page-head">
+      <div><div class="eyebrow">La Gazette d'Orealis</div><h2>Journal du monde</h2></div>
+      <button class="btn gold need-auth hidden" id="newNewsBtn">✒️ Publier un communiqué</button>
+    </div>
+    <div id="newsList" class="news-list"></div>
+  </section>
+
+  <!-- GUERRES -->
+  <section id="page-wars" class="page scroll">
+    <div class="page-head">
+      <div><div class="eyebrow">Conflits armés</div><h2>Guerres & batailles</h2></div>
+      <button class="btn danger need-auth hidden" id="declareWarBtn">⚔️ Déclarer la guerre</button>
+    </div>
+    <div id="warsBody"></div>
+  </section>
+
+  <!-- BATAILLE -->
+  <section id="page-battle" class="page">
+    <canvas id="bfCanvas"></canvas>
+    <div id="bfTop" class="glass"></div>
+    <div id="bfSide" class="glass"></div>
+    <div id="bfHelp" class="glass">Clic-glisser : sélectionner · Clic droit : déplacer / attaquer · A : tout sélectionner · Molette : zoom · Espace : centrer</div>
+    <div id="bfEnd" class="hidden"></div>
+  </section>
+
+  <!-- MON PAYS -->
+  <section id="page-mycountry" class="page scroll">
+    <div id="countryEditor"></div>
+  </section>
+
+  <!-- ADMIN -->
+  <section id="page-admin" class="page scroll">
+    <div class="page-head">
+      <div><div class="eyebrow">Maître du monde</div><h2>Administration</h2></div>
+    </div>
+    <div class="tabs" id="adminTabs">
+      <button data-tab="accounts" class="active">👥 Comptes & pays</button>
+      <button data-tab="time">🕰️ Date & heure</button>
+      <button data-tab="world">🌍 Monde</button>
+      <button data-tab="log">📜 Registre</button>
+    </div>
+    <div id="adminBody"></div>
+  </section>
+</main>
+
+<div id="modalRoot"></div>
+<div id="toasts"></div>
+
+<div id="bootScreen"><img src="icon.png"><div class="boot-title">Le Monde d'Orealis</div><div id="bootMsg">Connexion au serveur…</div></div>
+<script src="firebase-bundle.js"></script>
+<script src="data.js"></script>
+<script src="flags.js"></script>
+<script src="globe.js"></script>
+<script src="map.js"></script>
+<script src="net.js"></script>
+<script src="timeline.js"></script>
+<script src="battle.js"></script>
+<script src="war.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

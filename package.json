@@ -1,0 +1,79 @@
+{
+  "name": "monde-orealis",
+  "productName": "Le Monde d'Orealis",
+  "version": "2.0.0",
+  "description": "Le Monde d'Orealis — monde RP géopolitique multijoueur",
+  "main": "src/main.js",
+  "author": "SharkSharki12",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SharkSharki12/orealis.git"
+  },
+  "scripts": {
+    "bundle": "esbuild src/firebase-entry.js --bundle --format=iife --minify --outfile=src/renderer/firebase-bundle.js",
+    "start": "npm run bundle && electron .",
+    "dist": "npm run bundle && electron-builder --win --x64",
+    "release": "npm run bundle && electron-builder --win --x64 --publish always"
+  },
+  "build": {
+    "appId": "com.sharksharki12.orealis",
+    "productName": "Le Monde d'Orealis",
+    "executableName": "Monde Orealis",
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!src/firebase-entry.js"
+    ],
+    "extraResources": [
+      {
+        "from": "map",
+        "to": "map"
+      }
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Monde-Orealis-Setup-${version}.exe",
+      "shortcutName": "Le Monde d'Orealis",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "SharkSharki12",
+        "repo": "orealis",
+        "releaseType": "release"
+      }
+    ],
+    "afterPack": "scripts/afterPack.js"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "pe-library": "^2.0.3",
+    "resedit": "^3.1.1",
+    "firebase": "^13.5.0"
+  }
+}

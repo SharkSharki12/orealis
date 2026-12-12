@@ -1,0 +1,44 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "meta": {
+      ".read": true,
+      "owner": { ".write": "auth != null && !data.exists()" },
+      "created": { ".write": "auth != null && (!data.exists() || root.child('users/' + auth.uid + '/role').val() == 'admin')" },
+      "seeded": { ".write": "root.child('users/' + auth.uid + '/role').val() == 'admin'" }
+    },
+    "users": {
+      ".read": "auth != null",
+      "$uid": {
+        ".write": "root.child('users/' + auth.uid + '/role').val() == 'admin' || (auth.uid == $uid && !data.exists() && newData.child('role').val() == 'admin' && !root.child('meta/owner').exists() && newData.parent().parent().child('meta/owner').val() == auth.uid)"
+      }
+    },
+    "world": {
+      ".read": true,
+      ".write": "root.child('users/' + auth.uid + '/role').val() == 'admin' || (!root.child('meta/owner').exists() && newData.parent().child('meta/owner').val() == auth.uid)"
+    },
+    "countries": {
+      ".read": true,
+      ".write": "root.child('users/' + auth.uid + '/role').val() == 'admin'",
+      "$cid": {
+        ".write": "root.child('users/' + auth.uid + '/countryId').val() == $cid && root.child('users/' + auth.uid + '/disabled').val() != true && newData.exists() && newData.child('color').val() == data.child('color').val()"
+      }
+    },
+    "chunks": {
+      ".read": true,
+      "terrain": { "$k": { ".write": "root.child('users/' + auth.uid + '/role').val() == 'admin'" } },
+      "political": { "$k": { ".write": "auth != null && root.child('users/' + auth.uid).exists() && root.child('users/' + auth.uid + '/disabled').val() != true" } },
+      "build": { "$k": { ".write": "auth != null && root.child('users/' + auth.uid).exists() && root.child('users/' + auth.uid + '/disabled').val() != true" } }
+    },
+    "markers": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
+    "news": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
+    "timeline": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
+    "wars": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
+    "battles": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
+    "battleState": { ".read": true, "$id": { ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
+    "battleOrders": { "$id": { ".read": "auth != null", ".write": "auth != null && root.child('users/' + auth.uid).exists()" } },
+    "presence": { ".read": true, "$uid": { ".write": "auth != null && auth.uid == $uid" } },
+    "log": { ".read": "root.child('users/' + auth.uid + '/role').val() == 'admin'", "$id": { ".write": "auth != null && !data.exists()" } }
+  }
+}
