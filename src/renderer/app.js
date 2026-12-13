@@ -31,6 +31,7 @@ let booted = false;
   await Promise.resolve();   // laisse finir le chargement du script (HomeGlobe, MapGlobe…)
   HomeGlobe.init(); HomeGlobe.start();
   MapView.init($('#mapCanvas'), $('#minimap'));
+  $('#mapAttr').onclick = (e) => { const a = e.target.closest('a[data-href]'); if (a) window.open(a.dataset.href); };
   bindMap(); bindUI(); Timeline.init();
   MapView.loadBase(); Vec.load().then(() => MapView.refresh()); OSM.start(); Editor.bind();
   Net.startWorld();
@@ -56,7 +57,7 @@ function finishBoot() {
 let renderTimer = null;
 function onData(key) {
   if (key === 'meta' && W.meta === null && booted && !me) openSetup();
-  if (key === 'meta' && W.meta && W.meta.seeded && W.meta.seededV !== 2 && isAdmin() && !onData.asked) { onData.asked = true; setTimeout(() => confirmBox('Une <b>nouvelle carte de 1880</b> (côtes réelles, frontières recalées) est disponible. La charger pour tout le monde ? Les frontières peintes depuis seront remplacées.', seedPolitical, false), 1500); }
+  if (key === 'meta' && W.meta && W.meta.seeded && W.meta.projV !== 2 && isAdmin() && !onData.asked) { onData.asked = true; setTimeout(() => confirmBox('🗺️ <b>Nouvelle carte officielle</b> (fond OpenStreetMap) et <b>ta nouvelle carte de 1880</b> sont prêtes.<br><br>Il faut convertir le monde une fois pour tout le monde : les villes, les rues dessinées et le relief peint sont déplacés au bon endroit, et les frontières sont remplacées par ta nouvelle carte.<br><br>Lancer la conversion maintenant ?', migrateWorld, false), 1500); }
   if (key === 'roads') { MapView.refresh(); migrateRoads(); }
   if ((key === 'discord' || key === 'discordReq') && currentPage === 'admin' && adminTab === 'discord' && !(document.activeElement && document.activeElement.matches('input, textarea, select'))) renderAdmin();
   if (key === 'discord' && isAdmin() && W.discord && W.discord.guildId && Discord.status === 'off' && !onData.dcTried) { onData.dcTried = true; Discord.start(); }
@@ -229,7 +230,7 @@ async function seedPolitical() {
   }
   await MapView.resetLayer('political');
   for (const it of items) if (it.data) MapView.applyRemote('political', it.key, it.data, true);
-  await Net.patch('meta', { seeded: true, seededV: 2 });
+  await Net.patch('meta', { seeded: true, seededV: 3, projV: 2 });
   Net.log('Carte politique initiale chargée');
   closeModal(); toast('Carte de 1880 chargée pour tout le monde ✔');
 }
@@ -803,7 +804,7 @@ function bindMap() {
   MapView.on('roadErr', (msg) => toast(msg, 'bad'));
   MapView.on('roadDone', (pts, o) => { Net.add('roads', { pts, type: o.type, curve: !!o.curve, by: me.uid, countryId: me.countryId || null, at: Net.now() }).then(() => {
     toast('Route construite');
-    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), len = Math.round(pts.slice(1).reduce((a, p, i) => a + Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]), 0) / MAP_K / 7.25 * 111);
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), len = Math.round(pts.slice(1).reduce((a, p, i) => a + Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]) * kmPerUnit((p[1] + pts[i][1]) / 2), 0));
     const names = { autoroute: 'route nationale', route: 'route', chemin: 'chemin', rail: 'voie ferrée' };
     Discord.announce('road', { title: `🛣️ Nouvelle ${names[o.type] || 'route'}${myCountry() ? ' — ' + myCountry().name : ''}`, text: `Longueur : environ **${fmtNum(len)} km**.`, countryId: me.countryId || null, at: { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }, zoomW: Math.max(900, (Math.max(...xs) - Math.min(...xs)) * 1.5, (Math.max(...ys) - Math.min(...ys)) * 2.4) });
   }).catch(fail); });
@@ -862,6 +863,57 @@ function migrateRoads() {
 }
 // une route doit rester sur la terre ferme, et (pour un pays) sur son propre territoire
 // recharge toute la carte depuis le serveur (efface l'état local, utile si l'affichage a des blocs bizarres)
+// ---- conversion du monde vers la projection OpenStreetMap (v2.6) ----
+async function reprojectLayer(layer, prog) {
+  const old = await Net.fetchChunks(layer), keys = Object.keys(old).filter(k => old[k]);
+  if (!keys.length) return 0;
+  const C = 512, imgs = new Map(), targets = new Set();
+  for (const k of keys) {
+    const im = new Image(); im.src = old[k]; try { await im.decode(); } catch { continue; }
+    const c = document.createElement('canvas'); c.width = c.height = C; const g = c.getContext('2d'); g.drawImage(im, 0, 0); imgs.set(k, g.getImageData(0, 0, C, C).data);
+    const [cx, cy] = k.split('_').map(Number); let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (let u = 0; u <= 1; u += .25) for (let v = 0; v <= 1; v += .25) { const [x, y] = OLD_PROJ.toNew((cx + u) * C, (cy + v) * C); x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    for (let ty = Math.max(0, Math.floor(y0 / C)); ty <= Math.min(Math.ceil(WORLD_H / C) - 1, Math.floor(y1 / C)); ty++) for (let tx = Math.max(0, Math.floor(x0 / C)); tx <= Math.min(Math.ceil(WORLD_W / C) - 1, Math.floor(x1 / C)); tx++) targets.add(tx + '_' + ty);
+  }
+  const cv = document.createElement('canvas'); cv.width = cv.height = C; const g = cv.getContext('2d');
+  const out = {}; let i = 0;
+  for (const k of targets) {
+    const [tx, ty] = k.split('_').map(Number), id = g.createImageData(C, C), d = id.data; let any = false;
+    for (let py = 0; py < C; py++) for (let px = 0; px < C; px++) {
+      const [ox, oy] = OLD_PROJ.fromNew(tx * C + px + .5, ty * C + py + .5);
+      const src = imgs.get(Math.floor(ox / C) + '_' + Math.floor(oy / C)); if (!src) continue;
+      const j = ((Math.floor(oy) % C) * C + (Math.floor(ox) % C)) * 4; if (!src[j + 3]) continue;
+      const q = (py * C + px) * 4; d[q] = src[j]; d[q + 1] = src[j + 1]; d[q + 2] = src[j + 2]; d[q + 3] = src[j + 3]; any = true;
+    }
+    if (any) { g.putImageData(id, 0, 0); out[k] = cv.toDataURL('image/png'); }
+    prog(++i / targets.size); await new Promise(r => setTimeout(r, 0));
+  }
+  for (const k of keys) if (!out[k]) await Net.writeChunk(layer, k, null);
+  for (const [k, v] of Object.entries(out)) await Net.writeChunk(layer, k, v);
+  return Object.keys(out).length;
+}
+async function migrateWorld() {
+  onData.asked = true;
+  const m = modal(`<h2>Conversion du monde</h2><div class="sub">Passage à la carte officielle OpenStreetMap…</div><div class="meter"><i id="mgBar" style="width:0%"></i></div><p class="muted small" id="mgTxt"></p>`);
+  const step = (t, p) => { const b = $('#mgBar', m), x = $('#mgTxt', m); if (b) b.style.width = Math.round(p * 100) + '%'; if (x) x.textContent = t; };
+  try {
+    step('Villes, lieux et batailles…', .02);
+    const upd = {}, cv = (x, y) => OLD_PROJ.toNew(x, y).map(v => Math.round(v * 100) / 100);
+    for (const mk of list(await Net.getVal('markers'))) if (typeof mk.x === 'number') { const [x, y] = cv(mk.x, mk.y); upd[`markers/${mk.id}/x`] = x; upd[`markers/${mk.id}/y`] = y; }
+    for (const b of list(await Net.getVal('battles'))) if (b.status !== 'ended' && Array.isArray(b.area)) { const [x0, y0] = cv(b.area[0], b.area[1]), [x1, y1] = cv(b.area[0] + b.area[2], b.area[1] + b.area[3]); upd[`battles/${b.id}/area`] = [x0, y0, x1 - x0, y1 - y0]; }
+    step('Rues, bâtiments et zones dessinés…', .06);
+    const feats = (await Net.getVal('osm/f')) || {};
+    for (const [id, f] of Object.entries(feats)) if (f && Array.isArray(f.p)) { const p = []; for (let i = 0; i < f.p.length; i += 2) p.push(...cv(f.p[i], f.p[i + 1])); upd[`osm/f/${id}/p`] = p; }
+    const ks = Object.keys(upd);
+    for (let i = 0; i < ks.length; i += 300) { const part = {}; for (const k of ks.slice(i, i + 300)) part[k] = upd[k]; await Net.multi(part); }
+    for (const [n, l, a, b] of [['Relief peint', 'terrain', .1, .3], ['Dessins', 'build', .3, .5]]) await reprojectLayer(l, (p) => step(`${n}… ${Math.round(p * 100)} %`, a + (b - a) * p));
+    await Net.patch('meta', { projV: 2 });
+    closeModal();
+    await seedPolitical();
+    await resyncMap();
+    Net.log('Monde converti vers la carte OpenStreetMap (v2.6)');
+  } catch (e) { closeModal(); fail(e); onData.asked = false; }
+}
 async function resyncMap() {
   toast('Rechargement de la carte depuis le serveur…');
   for (const l of ['political', 'terrain', 'build']) {
@@ -1006,10 +1058,10 @@ function openRoadInfo(r) {
   const names = { autoroute: 'Route nationale', route: 'Route', chemin: 'Chemin', rail: 'Voie ferrée' };
   const owner = r.countryId && country(r.countryId);
   const canDel = isAdmin() || (me && (r.by === me.uid || (me.countryId && r.countryId === me.countryId)));
-  let len = 0; for (let i = 1; i < r.pts.length; i++) len += Math.hypot(r.pts[i][0] - r.pts[i - 1][0], r.pts[i][1] - r.pts[i - 1][1]);
+  let len = 0; for (let i = 1; i < r.pts.length; i++) len += Math.hypot(r.pts[i][0] - r.pts[i - 1][0], r.pts[i][1] - r.pts[i - 1][1]) * kmPerUnit((r.pts[i][1] + r.pts[i - 1][1]) / 2);
   const m = modal(`<button class="close" data-close>✕</button><h2>🛣️ ${names[r.type] || 'Route'}</h2>
     <div class="dl" style="margin-top:12px"><div><span>Tracé</span><span>${r.curve ? 'Courbe' : 'Ligne droite'}</span></div><div><span>Points</span><span>${r.pts.length}</span></div>
-    <div><span>Longueur</span><span>~${fmtNum(len / MAP_K / 7.25 * 111)} km</span></div><div><span>Pays</span><span>${owner ? esc(owner.name) : '—'}</span></div></div>
+    <div><span>Longueur</span><span>~${fmtNum(len)} km</span></div><div><span>Pays</span><span>${owner ? esc(owner.name) : '—'}</span></div></div>
     <div class="actions">${canDel ? '<button class="btn danger" id="rdDel">Supprimer la route</button>' : ''}<button class="btn" data-close>Fermer</button></div>`);
   const d = $('#rdDel', m); if (d) d.onclick = () => Net.del('roads/' + r.id).then(() => { closeModal(); MapView.clearRoadSel(); toast('Route supprimée'); }).catch(fail);
 }
@@ -1020,7 +1072,7 @@ function setMapStyle(st) {
   if (st === 'globe') { MapGlobe.show(); return; }
   MapGlobe.hide();
   MapView.setStyle(st);
-  const a = st === 'terrain' ? 30 : 45; $('#polAlpha').value = a; $('#polAlphaVal').textContent = a + ' %'; MapView.setPolAlpha(a / 100);
+  const a = st === 'terrain' ? 30 : st === 'clean' ? 50 : 40; $('#polAlpha').value = a; $('#polAlphaVal').textContent = a + ' %'; MapView.setPolAlpha(a / 100);
 }
 
 // ---------- globes ----------
@@ -1057,8 +1109,7 @@ const MapGlobe = (() => {
   function ensure() {
     if (g3) return;
     g3 = new Globe3D($('#mapGlobe'), { autoRotate: 0, interactive: true, radius: .42, lon: 15, lat: 35, onPick: (p) => {
-      const side = p.lon < -25 ? 'am' : 'eur';
-      const x = xOfLon(p.lon, side), y = yOfLat(p.lat, side);
+      const x = xOfLon(p.lon), y = yOfLat(p.lat);
       if (x < 0 || y < 0 || x > WORLD_W || y > WORLD_H) return toast('Cette région est hors de la carte plane.', 'bad');
       setMapStyle(style); MapView.centerOn(x, y, 0.08);
     } });

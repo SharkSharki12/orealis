@@ -147,8 +147,8 @@ const OSM = (() => {
     if (f.k === 'a') pa.closePath();
     m.path = pa; return pa;
   }
-  const areaOf = (p) => { let a = 0; for (let i = 0, n = p.length; i < n; i += 2) { const j = (i + 2) % n; a += p[i] * p[j + 1] - p[j] * p[i + 1]; } return Math.abs(a / 2); };
-  const lengthOf = (p) => { let L = 0; for (let i = 2; i < p.length; i += 2) L += Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]); return L; };
+  const areaOf = (p) => { let a = 0, ys = 0; for (let i = 0, n = p.length; i < n; i += 2) { const j = (i + 2) % n; a += p[i] * p[j + 1] - p[j] * p[i + 1]; ys += p[i + 1]; } return Math.abs(a / 2) * kmPerUnit(ys / (p.length / 2)) ** 2; };
+  const lengthOf = (p) => { let L = 0; for (let i = 2; i < p.length; i += 2) L += Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]) * kmPerUnit((p[i + 1] + p[i - 1]) / 2); return L; };
 
   // ---------- rendu ----------
   let lastVis = [];

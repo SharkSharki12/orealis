@@ -335,7 +335,7 @@ const Battle = (() => {
     const gn = gains();
     if (!winner) winner = gn.a > gn.d ? 'a' : 'd';
     const A = country(B.attacker), D = country(B.defender);
-    const km = (n) => fmtNum(n * (F.cs / MAP_K / 7.25 * 111) ** 2);
+    const km = (n) => fmtNum(n * (F.cs * kmPerUnit(F.y0 + F.rows * F.cs / 2)) ** 2);
     const resultText = `${winner === 'a' ? 'Victoire de ' + (A ? A.name : '?') : 'Victoire de ' + (D ? D.name : '?')} — ${why} ${A ? A.name : '?'} prend ${gn.a} cases (~${km(gn.a)} km²), ${D ? D.name : '?'} en reprend ${gn.d}.`;
     const r = await Net.F.runTransaction(Net.R('battles/' + id + '/status'), cur => cur === 'live' ? 'ended' : undefined).catch(() => null);
     if (!r || !r.committed) return;

@@ -148,6 +148,7 @@ const Net = (() => {
     myWrites.set(layer + '|' + key, t);
     return F.set(R(`chunks/${layer}/${key}`), dataURL ? { d: dataURL, t, by: me ? me.uid : null } : null);
   }
+  async function getVal(p) { const s = await F.get(R(p)); return s.val(); }
   async function fetchChunks(layer) { const s = await F.get(R('chunks/' + layer)); const v = s.val() || {}; const out = {}; for (const k in v) out[k] = v[k] && v[k].d; return out; }
   function watchChunks(layer, onChunk, onLoaded) {
     const r = R('chunks/' + layer);
@@ -170,7 +171,7 @@ const Net = (() => {
   return {
     F, db, R, auth, on, W, startWorld, stopWorld, gameNow, setClock, now,
     login, logout, bootstrapAdmin, createAccount, changeMyPassword,
-    put, patch, del, add, newKey, multi, log, writeChunk, watchChunks, fetchChunks, watchChildren, battleRefs,
+    put, patch, del, add, newKey, multi, log, writeChunk, watchChunks, fetchChunks, getVal, watchChildren, battleRefs,
     get me() { return me; }, get connected() { return connected; }, slug
   };
 })();

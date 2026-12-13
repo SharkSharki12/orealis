@@ -1,5 +1,5 @@
 // Données de base, stockage et utilitaires de temps
-const WORLD_W = 40000, WORLD_H = 20000;
+const WORLD_W = 40000, WORLD_H = 32768;
 const EPOCH_1880 = Date.UTC(1880, 0, 1, 0, 0, 0);
 
 const TERRAINS = [
@@ -80,30 +80,33 @@ function fmtOffset(o) { const s = o >= 0 ? '+' : '−'; const a = Math.abs(o); c
 function fmtNum(n) { return Math.round(n).toLocaleString('fr-FR'); }
 function fmtShortDate(ms) { const d = new Date(ms); return pad(d.getUTCDate()) + '/' + pad(d.getUTCMonth() + 1) + '/' + d.getUTCFullYear(); }
 
-// ---- Géographie : la carte suit une projection de type Mercator (recalée sur la carte fournie) ----
-const MAP_K = WORLD_W / 2576;
-const PROJ = {
-  eur: { a: 7.254964187143514, b: 1277.9938418877011, c: 840.7172395425698, d: 9.443193011653566, t: 1.034173680659101 },
-  am: { a: 8.532187239257816, b: 1377.6840224959133, c: 674.4904455694815, d: 8.314601242460155, t: 1.0 },
-  splitX: 1150 * WORLD_W / 2576
-};
-function _proj(x) { return x < PROJ.splitX ? PROJ.am : PROJ.eur; }
-function _invY(Y, t) { const r = Y * Math.PI / 180; return (2 / t) * (Math.atan(Math.exp(t * r)) - Math.PI / 4) * 180 / Math.PI; }
-function lonOfX(x) { const p = _proj(x); return Math.max(-180, Math.min(180, (x / MAP_K - p.b) / p.a)); }
-function latOfY(y, x = WORLD_W / 2) { const p = _proj(x); return Math.max(-89, Math.min(89, _invY((p.c - y / MAP_K) / p.d, p.t))); }
-function xOfLon(lon, side) { const p = side === 'am' ? PROJ.am : PROJ.eur; return (p.a * lon + p.b) * MAP_K; }
-function _fY(lat, t) { const r = Math.max(-89.5, Math.min(89.5, lat)) * Math.PI / 180; return Math.log(Math.tan(Math.PI / 4 + t * r / 2)) / t * 180 / Math.PI; }
-function yOfLat(lat, side) { const p = side === 'am' ? PROJ.am : PROJ.eur; return (p.c - p.d * _fY(lat, p.t)) * MAP_K; }
+// ---- Géographie : projection Web Mercator (la même que OpenStreetMap), 1 unité ≈ 1 km à l'équateur ----
+// le monde couvre 85,05°N (haut des tuiles OSM) jusqu'à ~74,7°S
+const MERC_R = WORLD_W / (2 * Math.PI);
+function lonOfX(x) { return Math.max(-180, Math.min(180, x / WORLD_W * 360 - 180)); }
+function latOfY(y) { return (2 * Math.atan(Math.exp((WORLD_W / 2 - y) / MERC_R)) - Math.PI / 2) * 180 / Math.PI; }
+function xOfLon(lon) { return (lon + 180) / 360 * WORLD_W; }
+function yOfLat(lat) { const r = Math.max(-85.05, Math.min(85.05, lat)) * Math.PI / 180; return WORLD_W / 2 - MERC_R * Math.log(Math.tan(Math.PI / 4 + r / 2)); }
+function kmPerUnit(y) { return Math.cos(latOfY(y) * Math.PI / 180); }  // échelle réelle (Mercator)
 function tzOfX(x) { return Math.max(-12, Math.min(12, Math.round(lonOfX(x) / 15))); }
-// bornes en x d'un fuseau, découpées entre la zone Amériques et le reste
-function tzSpans(o) {
-  const out = [];
-  for (const side of ['am', 'eur']) {
-    let a = xOfLon(o * 15 - 7.5, side), b = xOfLon(o * 15 + 7.5, side);
-    const lo = side === 'am' ? 0 : PROJ.splitX, hi = side === 'am' ? PROJ.splitX : WORLD_W;
-    a = Math.max(a, lo); b = Math.min(b, hi);
-    if (b > a) out.push([a, b]);
+function tzSpans(o) { const a = Math.max(0, xOfLon(o * 15 - 7.5)), b = Math.min(WORLD_W, xOfLon(o * 15 + 7.5)); return b > a ? [[a, b]] : []; }
+// ancienne projection (cartes ≤ 2.5) : sert seulement à convertir les anciennes données
+const OLD_PROJ = (() => {
+  const S = 40000 / 2576, SPLIT = 1150 * S;
+  const iY = (Y, t) => { const r = Y * Math.PI / 180; return (2 / t) * (Math.atan(Math.exp(t * r)) - Math.PI / 4) * 180 / Math.PI; };
+  function lonlat(X, Y) {
+    if (X < SPLIT) return [(X / S - 1377.6840224959133) / 8.532187239257816, iY((Y / S - 674.4904455694815) / -8.314601242460155, 1)];
+    return [(X / S - 1277.9938418877011) / 7.254964187143514, iY((840.7172395425698 - Y / S) / 9.443193011653566, 1.034173680659101)];
   }
-  return out;
-}
+  const fY = (lat, t) => { const r = Math.max(-85, Math.min(85, lat)) * Math.PI / 180; return Math.log(Math.tan(Math.PI / 4 + t * r / 2)) / t * 180 / Math.PI; };
+  function fwd(lon, lat) {
+    const Ym = fY(lat, 1), xa = (8.532187239257816 * lon + 0.0008422994751297954 * Ym + 1377.6840224959133) * S;
+    if (xa < SPLIT) return [xa, (0.00023079455759527945 * lon - 8.314601242460155 * Ym + 674.4904455694815) * S];
+    return [(7.254964187143514 * lon + 1277.9938418877011) * S, (840.7172395425698 - 9.443193011653566 * fY(lat, 1.034173680659101)) * S];
+  }
+  // ancien point monde -> nouveau point monde (et l'inverse)
+  function toNew(X, Y) { const [lon, lat] = lonlat(X, Y); return [xOfLon(Math.max(-180, Math.min(180, lon))), yOfLat(lat)]; }
+  function fromNew(X, Y) { return fwd(lonOfX(X), latOfY(Y)); }
+  return { lonlat, toNew, fromNew };
+})();
 const SPEED_NORMAL = 1, SPEED_RP = 5;

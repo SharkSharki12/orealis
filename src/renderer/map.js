@@ -11,7 +11,7 @@ const MapView = (() => {
 
   let cv, ctx, mm, mmCtx, W = 0, H = 0, dpr = 1;
   const view = { x: 0, y: 0, s: 0.03 };
-  let minS = 0.01; const MAX_S = 450;   // 1 unité ≈ 1 km : jusqu'à ~2 m par pixel pour dessiner les rues et les bâtiments
+  let minS = 0.01; const MAX_S = 3200;   // 1 unité ≈ 1 km : jusqu'au niveau 19 d'OpenStreetMap (rues, bâtiments, numéros)
   const show = { terrain: true, political: true, build: true, timezones: false, markers: true, grid: false, roads: true, labels: true, borders: true, rivers: true };
   let tool = 'pan', activeLayer = 'political', brush = 40, opacity = 1, soft = false, color = '#c0392b';
   let perms = { view: true, paint: false, layers: [], lockColor: null };
@@ -282,26 +282,62 @@ const MapView = (() => {
   }
 
   // ---------- rendu ----------
-  function drawBase(sx, sy, sw, sh) {
-    // fond provisoire gris (en attendant la vraie carte 45000×18000)
-    ctx.fillStyle = mapStyle === 'terrain' ? '#86b9e0' : '#aad3df'; ctx.fillRect(sx, sy, sw, sh);
-    if (!base) return;
-    // niveau inférieur déjà chargé dessous pour éviter les trous pendant le chargement
-    drawBaseLevel(Math.max(0, Math.min(base.maxZoom, base.maxZoom + Math.ceil(Math.log2(view.s)) - 2)), true);
-    drawBaseLevel(Math.max(0, Math.min(base.maxZoom, base.maxZoom + Math.ceil(Math.log2(view.s)))), false);
+  // ---- fonds de carte officiels (tuiles OpenStreetMap) + fond hors-ligne ----
+  const TILES = {
+    osm: { url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', max: 19, sea: '#aad3df', local: 'osm_bg.png' },
+    clean: { url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}@2x.png', sub: 'abcd', max: 20, size: 512, sea: '#d4dadc', local: 'clean_bg.png' },
+    terrain: { url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', sub: 'abc', max: 17, sea: '#97d2e3', local: 'relief_s.jpg' }
+  };
+  const ATTR = { osm: '© contributeurs <a data-href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>', clean: '© contributeurs <a data-href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · © <a data-href="https://carto.com/attributions">CARTO</a>', terrain: 'Données © contributeurs <a data-href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, SRTM · Style © <a data-href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)' };
+  const tileCache = new Map(); let tilesOk = true, tileFails = 0, tileLoads = 0;
+  const T0 = 256 / WORLD_W;   // pixels de tuile par unité au niveau 0
+  function tileUrl(st, z, x, y) { const t = TILES[st]; return t.url.replace('{s}', t.sub ? t.sub[(x + y) % t.sub.length] : '').replace('{z}', z).replace('{x}', x).replace('{y}', y); }
+  function tileZoom(st, s) { const t = TILES[st]; const z = Math.round(Math.log2(s * dpr / T0 / ((t.size || 256) / 256)) - .15); return Math.max(0, Math.min(t.max, z)); }
+  function getTile(st, z, x, y, load) {
+    const url = tileUrl(st, z, x, y); let im = tileCache.get(url);
+    if (im) { tileCache.delete(url); tileCache.set(url, im); return im; }
+    if (!load) return null;
+    im = new Image(); im.decoding = 'async';
+    im.onload = () => { tileLoads++; tileFails = 0; tilesOk = true; needs = true; };
+    im.onerror = () => { im.failed = true; if (++tileFails > 12 && !tileLoads) tilesOk = false; setTimeout(() => { if (tileCache.get(url) === im) tileCache.delete(url); }, 15000); };
+    im.src = url; tileCache.set(url, im);
+    if (tileCache.size > 700) { const k = tileCache.keys().next().value; const old = tileCache.get(k); old.src = ''; tileCache.delete(k); }
+    return im;
   }
-  function drawBaseLevel(z, cachedOnly) {
-    const f = Math.pow(2, z - base.maxZoom), span = base.tileSize / f; // pixels-monde par tuile
+  const ready = (im) => im && im.complete && im.naturalWidth && !im.failed;
+  function drawTile(im, st, z, x, y, g = ctx) {
+    const span = WORLD_W / Math.pow(2, z);
+    const p = toScreen(x * span, y * span), q = toScreen((x + 1) * span, (y + 1) * span);
+    const x0 = Math.floor(p.x * dpr) / dpr, y0 = Math.floor(p.y * dpr) / dpr;
+    g.drawImage(im, x0, y0, Math.ceil(q.x * dpr) / dpr - x0 + .5 / dpr, Math.ceil(q.y * dpr) / dpr - y0 + .5 / dpr);
+  }
+  function drawBase(sx, sy, sw, sh) {
+    const t = TILES[mapStyle] || TILES.osm;
+    ctx.save(); ctx.beginPath(); ctx.rect(sx, sy, sw, sh); ctx.clip();
+    try { drawBaseIn(t, sx, sy, sw, sh); } finally { ctx.restore(); }
+  }
+  function drawBaseIn(t, sx, sy, sw, sh) {
+    ctx.fillStyle = t.sea; ctx.fillRect(sx, sy, sw, sh);
+    if (baseThumb) ctx.drawImage(baseThumb, sx, sy, sw, baseThumb.naturalHeight / baseThumb.naturalWidth * sw);   // fond hors-ligne (toujours dessous)
+    if (!tilesOk && !(tileLoads === 0 && tileFails < 13)) return;
+    const z = tileZoom(mapStyle, view.s), n = 1 << z, span = WORLD_W / n;
     const x0 = Math.max(0, Math.floor(view.x / span)), y0 = Math.max(0, Math.floor(view.y / span));
-    const x1 = Math.min(Math.ceil(WORLD_W / span) - 1, Math.floor((view.x + W / view.s) / span));
-    const y1 = Math.min(Math.ceil(WORLD_H / span) - 1, Math.floor((view.y + H / view.s) / span));
+    const x1 = Math.min(n - 1, Math.floor((view.x + W / view.s) / span)), y1 = Math.min(Math.ceil(WORLD_H / span) - 1, Math.floor((view.y + H / view.s) / span));
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 400) return;
+    // tuiles parentes déjà chargées dessous (pas de trous pendant le chargement)
+    const miss = [];
     for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
-      const url = `${base.root}/${mapStyle}/${z}/${ty}/${tx}.${base.ext || 'png'}`;
-      let im = baseCache.get(url);
-      if (!im && cachedOnly) continue;
-      if (!im) { im = new Image(); im.onload = () => { needs = true; }; im.src = url; baseCache.set(url, im); if (baseCache.size > 900) baseCache.delete(baseCache.keys().next().value); }
-      if (im.complete && im.naturalWidth) { const p = toScreen(tx * span, ty * span), q = toScreen(tx * span + im.naturalWidth / f, ty * span + im.naturalHeight / f); ctx.drawImage(im, Math.floor(p.x), Math.floor(p.y), Math.ceil(q.x) - Math.floor(p.x) + .5, Math.ceil(q.y) - Math.floor(p.y) + .5); }
+      const im = getTile(mapStyle, z, tx, ty, true);
+      if (ready(im)) continue;
+      miss.push([tx, ty]);
     }
+    if (miss.length) {
+      for (let dz = 1; dz <= 6 && z - dz >= 0; dz++) {
+        const pz = z - dz, done = new Set();
+        for (const [tx, ty] of miss) { const px = tx >> dz, py = ty >> dz, k = px + '_' + py; if (done.has(k)) continue; done.add(k); const im = getTile(mapStyle, pz, px, py, false); if (ready(im)) drawTile(im, mapStyle, pz, px, py); }
+      }
+    }
+    for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) { const im = getTile(mapStyle, z, tx, ty, false); if (ready(im)) drawTile(im, mapStyle, z, tx, ty); }
   }
   let buf = null, bctx = null, polAlpha = 1;
   function drawLayer(name, wantBorders) {
@@ -340,16 +376,20 @@ const MapView = (() => {
     for (const [g, dx, dy] of [[ebx, d, 0], [fbx, 0, d]]) {
       g.globalCompositeOperation = 'copy'; g.drawImage(buf, 0, 0);
       g.globalCompositeOperation = 'difference'; g.drawImage(buf, dx, dy);
+      // seulement entre deux pays : pas de trait le long des côtes ni des terres libres
+      g.globalCompositeOperation = 'destination-in'; g.drawImage(buf, 0, 0); g.drawImage(buf, dx, dy);
     }
+    ebx.globalCompositeOperation = 'source-over';
     ebx.globalCompositeOperation = 'lighter'; ebx.drawImage(fb, 0, 0);
     bordersReady = true;
   }
   function drawBorders() {
     if (!bordersReady) return;
-    const osm = mapStyle !== 'terrain', d = Math.max(1, Math.round(dpr));
+    const d = Math.max(1, Math.round(dpr));
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (osm && view.s > 0.04) { ctx.filter = 'url(#edgeHalo) blur(' + Math.min(6, 1.5 + view.s * 2) * dpr + 'px)'; ctx.globalAlpha = .55; ctx.drawImage(eb, 0, 0); }
-    ctx.filter = osm ? 'url(#edgeOSM)' : 'url(#edgeF)'; ctx.globalAlpha = osm ? .85 : .9; ctx.drawImage(eb, 0, 0);
+    // halo blanc doux + trait gris foncé net (style carte officielle)
+    if (view.s > 0.02) { ctx.filter = 'url(#edgeHalo) blur(' + Math.min(3, 1 + view.s) * dpr + 'px)'; ctx.globalAlpha = .7; ctx.drawImage(eb, 0, 0); }
+    ctx.filter = 'url(#edgeF)'; ctx.globalAlpha = .8; ctx.drawImage(eb, 0, 0);
     if (view.s > 0.08) ctx.drawImage(eb, -d * .5, -d * .5);
     ctx.restore();
   }
@@ -357,33 +397,23 @@ const MapView = (() => {
     ctx.save();
     ctx.beginPath(); ctx.rect(sx, sy, sw, sh); ctx.clip();
     const stepDeg = view.s > 0.4 ? 1 : view.s > 0.12 ? 5 : 15;
-    const sides = [['am', 0, PROJ.splitX], ['eur', PROJ.splitX, WORLD_W]];
-    for (const [side, lo, hi] of sides) {
-      const a = toScreen(lo, 0).x, b = toScreen(hi, 0).x;
-      ctx.save(); ctx.beginPath(); ctx.rect(a, sy, b - a, sh); ctx.clip();
-      for (let lon = -180; lon <= 180; lon += stepDeg) {
-        const wx = xOfLon(lon, side); if (wx < lo || wx > hi) continue;
-        const x = toScreen(wx, 0).x, main = lon === 0, major = lon % 15 === 0;
-        ctx.strokeStyle = main ? 'rgba(232,190,98,.75)' : major ? 'rgba(10,30,70,.28)' : 'rgba(10,30,70,.12)';
-        ctx.lineWidth = main ? 1.5 : 1;
-        ctx.beginPath(); ctx.moveTo(Math.round(x) + .5, sy); ctx.lineTo(Math.round(x) + .5, sy + sh); ctx.stroke();
-      }
-      for (let lat = -80; lat <= 80; lat += stepDeg) {
-        const y = toScreen(0, yOfLat(lat, side)).y, main = lat === 0, major = lat % 15 === 0;
-        ctx.strokeStyle = main ? 'rgba(232,190,98,.75)' : major ? 'rgba(10,30,70,.28)' : 'rgba(10,30,70,.12)';
-        ctx.lineWidth = main ? 1.5 : 1;
-        ctx.beginPath(); ctx.moveTo(a, Math.round(y) + .5); ctx.lineTo(b, Math.round(y) + .5); ctx.stroke();
-      }
-      ctx.restore();
+    const line = (main, major) => { ctx.strokeStyle = main ? 'rgba(232,190,98,.75)' : major ? 'rgba(10,30,70,.28)' : 'rgba(10,30,70,.12)'; ctx.lineWidth = main ? 1.5 : 1; };
+    for (let lon = -180; lon <= 180; lon += stepDeg) {
+      const x = toScreen(xOfLon(lon), 0).x; line(lon === 0, lon % 15 === 0);
+      ctx.beginPath(); ctx.moveTo(Math.round(x) + .5, sy); ctx.lineTo(Math.round(x) + .5, sy + sh); ctx.stroke();
+    }
+    for (let lat = -80; lat <= 85; lat += stepDeg) {
+      const y = toScreen(0, yOfLat(lat)).y; line(lat === 0, lat % 15 === 0);
+      ctx.beginPath(); ctx.moveTo(sx, Math.round(y) + .5); ctx.lineTo(sx + sw, Math.round(y) + .5); ctx.stroke();
     }
     ctx.font = '600 10.5px Inter'; ctx.fillStyle = 'rgba(6,20,50,.75)';
     for (let lon = -165; lon <= 180; lon += 15 * (view.s < 0.03 ? 2 : 1)) {
-      const side = lon < -25 ? 'am' : 'eur', x = toScreen(xOfLon(lon, side), 0).x;
+      const x = toScreen(xOfLon(lon), 0).x;
       if (x < 270 || x > W - 60) continue;
       ctx.fillText(Math.abs(lon) + '°' + (lon < 0 ? 'O' : lon > 0 ? 'E' : ''), x + 4, H - 64);
     }
     for (let lat = -75; lat <= 75; lat += 15) {
-      const y = toScreen(0, yOfLat(lat, 'eur')).y;
+      const y = toScreen(0, yOfLat(lat)).y;
       if (y < 20 || y > H - 80) continue;
       ctx.fillText(Math.abs(lat) + '°' + (lat > 0 ? 'N' : lat < 0 ? 'S' : ''), Math.max(sx, 276) + 4, y - 4);
     }
@@ -463,7 +493,7 @@ const MapView = (() => {
       const major = name.startsWith('OCÉAN');
       if (!major && view.s < 0.045) continue;
       if (view.s > 0.35) continue;
-      const side = lon < -25 ? 'am' : 'eur'; const p = toScreen(xOfLon(lon, side), yOfLat(lat, side));
+      const p = toScreen(xOfLon(lon), yOfLat(lat));
       if (p.x < -300 || p.x > W + 300 || p.y < -50 || p.y > H + 50) continue;
       const fs = Math.max(major ? 8.5 : 8, Math.min(major ? 17 : 14, (major ? 330 : 230) * view.s));
       ctx.font = `italic 500 ${fs}px Inter`; ctx.letterSpacing = (fs * .22) + 'px';
@@ -563,12 +593,12 @@ const MapView = (() => {
   function polA() { const z = view.s; const k = z < .3 ? 1 : z < 3 ? 1 - .6 * (z - .3) / 2.7 : Math.max(.22, .4 - (z - 3) / 150); return polAlpha * k; }
   function drawDeepLand() {
     // très grand zoom : côtes nettes en vectoriel et couleurs à plat (comme OpenStreetMap)
-    if (mapStyle === 'terrain' || view.s < 2.5 || typeof Vec === 'undefined' || !Vec.ready) return;
-    const a = Math.min(1, (view.s - 2.5) / 12);
+    if (tilesOk || view.s < 1.5 || typeof Vec === 'undefined' || !Vec.ready) return;
+    const a = Math.min(1, (view.s - 1.5) / 6);
     ctx.save(); ctx.globalAlpha = a; ctx.setTransform(dpr * view.s, 0, 0, dpr * view.s, -view.x * view.s * dpr, -view.y * view.s * dpr);
     const x1 = view.x + W / view.s, y1 = view.y + H / view.s;
-    ctx.fillStyle = '#aad3df'; ctx.fillRect(Math.max(0, view.x), Math.max(0, view.y), Math.min(WORLD_W, x1) - Math.max(0, view.x), Math.min(WORLD_H, y1) - Math.max(0, view.y));
-    Vec.drawLand(ctx, view.x, view.y, x1, y1, '#f2efe9', '#aad3df');
+    ctx.fillStyle = (TILES[mapStyle] || TILES.osm).sea; ctx.fillRect(Math.max(0, view.x), Math.max(0, view.y), Math.min(WORLD_W, x1) - Math.max(0, view.x), Math.min(WORLD_H, y1) - Math.max(0, view.y));
+    Vec.drawLand(ctx, view.x, view.y, x1, y1, mapStyle === 'terrain' ? '#e4dcc4' : '#f2efe9', (TILES[mapStyle] || TILES.osm).sea);
     ctx.restore();
   }
   function renderOverlay() {
@@ -581,7 +611,7 @@ const MapView = (() => {
       ctx.save(); ctx.setTransform(dpr * view.s, 0, 0, dpr * view.s, -view.x * view.s * dpr, -view.y * view.s * dpr);
       ctx.beginPath(); ctx.rect(0, 0, WORLD_W, WORLD_H); ctx.clip();
       const bx = [view.x, view.y, view.x + W / view.s, view.y + H / view.s];
-      if (show.rivers && typeof Vec !== 'undefined' && Vec.ready) Vec.drawRivers(ctx, bx[0], bx[1], bx[2], bx[3], view.s, mapStyle === 'terrain' ? '#5f9dd3' : '#9cc9dc');
+      if (show.rivers && !tilesOk && typeof Vec !== 'undefined' && Vec.ready) Vec.drawRivers(ctx, bx[0], bx[1], bx[2], bx[3], view.s, mapStyle === 'terrain' ? '#5f9dd3' : '#9cc9dc');
       if (show.roads && typeof OSM !== 'undefined') OSM.draw(ctx, bx, view.s, mapStyle);
       ctx.restore();
       if (show.roads) drawRoads();
@@ -654,7 +684,7 @@ const MapView = (() => {
       mm.drawnOnce = true; mmBgT = now;
       if (!mmBg || mmBg.width !== w) { mmBg = document.createElement('canvas'); mmBg.width = w; mmBg.height = h; }
       const g = mmBg.getContext('2d'); g.clearRect(0, 0, w, h);
-      g.fillStyle = '#aad3df'; g.fillRect(0, 0, w, h); if (baseThumb) g.drawImage(baseThumb, 0, 0, w, h);
+      g.fillStyle = (TILES[mapStyle] || TILES.osm).sea; g.fillRect(0, 0, w, h); if (baseThumb) g.drawImage(baseThumb, 0, 0, w, h);
       for (const n of ORDER) if (show[n] && layers[n].chunks.size) { g.globalAlpha = n === 'political' ? polAlpha : 1; g.drawImage(layers[n].ov, 0, 0, w, h); }
       g.globalAlpha = 1;
     }
@@ -822,23 +852,23 @@ const MapView = (() => {
     }));
   }
   let remoteCount = 0;
-  async function loadBase() { if (window.orealis && window.orealis.mapInfo) base = await window.orealis.mapInfo(); if (base) { const im = new Image(); im.src = `${base.root}/${mapStyle}/0/0/0.${base.ext || 'png'}`; im.onload = () => { baseThumb = im; dirty(); mm.drawnOnce = false; }; } dirty(); }
+  function loadThumb() { if (!base) return; const im = new Image(); im.src = `${base.root}/${(TILES[mapStyle] || TILES.osm).local}`; im.onload = () => { baseThumb = im; dirty(); mm.drawnOnce = false; }; }
+  let reliefImg = null;
+  function relief() { if (!reliefImg && base) reliefImg = new Promise(res => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = `${base.root}/relief.webp`; }); return reliefImg || Promise.resolve(null); }
+  function updateAttr() { const el = document.getElementById('mapAttr'); if (el) el.innerHTML = ATTR[mapStyle] || ATTR.osm; }
+  async function loadBase() { if (window.orealis && window.orealis.mapInfo) base = await window.orealis.mapInfo(); loadThumb(); updateAttr(); dirty(); }
   // rendu d'une région (pour le champ de bataille)
   async function renderRegion(g, x, y, w, h, cw, ch, opts = {}) {
     const s = cw / w, st = opts.style || mapStyle;
     g.imageSmoothingEnabled = !opts.nearest;
     if (!opts.noBase) {
-      g.fillStyle = st === 'terrain' ? '#86b9e0' : '#aad3df'; g.fillRect(0, 0, cw, ch);
-      if (base) {
-        const z = Math.max(0, Math.min(base.maxZoom, base.maxZoom + Math.ceil(Math.log2(s))));
-        const f = Math.pow(2, z - base.maxZoom), span = base.tileSize / f;
-        const jobs = [];
-        for (let ty = Math.floor(y / span); ty <= Math.floor((y + h) / span); ty++) for (let tx = Math.floor(x / span); tx <= Math.floor((x + w) / span); tx++) {
-          if (tx < 0 || ty < 0) continue;
-          const im = new Image(); im.src = `${base.root}/${st}/${z}/${ty}/${tx}.${base.ext || 'png'}`;
-          jobs.push(im.decode().then(() => g.drawImage(im, (tx * span - x) * s, (ty * span - y) * s, im.naturalWidth / f * s + .5, im.naturalHeight / f * s + .5)).catch(() => {}));
-        }
-        await Promise.all(jobs);
+      const sea = st === 'terrain' ? '#86b9e0' : (TILES[st] || TILES.osm).sea;
+      g.fillStyle = sea; g.fillRect(0, 0, cw, ch);
+      if (st === 'terrain') {
+        const im = await relief();
+        if (im) { const k = im.naturalWidth / WORLD_W; g.drawImage(im, x * k, y * k, w * k, h * k, 0, 0, cw, ch); }
+      } else if (typeof Vec !== 'undefined' && Vec.ready) {
+        g.save(); g.setTransform(s, 0, 0, s, -x * s, -y * s); Vec.drawLand(g, x, y, x + w, y + h, st === 'clean' ? '#f5f3ef' : '#f2efe9', sea); g.restore();
       }
     }
     for (const n of ORDER) {
@@ -921,7 +951,8 @@ const MapView = (() => {
     setShow(k, v) { show[k] = v; dirty(); }, getShow: () => ({ ...show }),
     setPerms(p) { perms = p; },
     zoomBy(f) { smoothZoom(W / 2, H / 2, f); },
-    setStyle(st) { mapStyle = st; mm.drawnOnce = false; if (base) { const im = new Image(); im.src = `${base.root}/${st}/0/0/0.${base.ext || 'png'}`; im.onload = () => { baseThumb = im; mm.drawnOnce = false; dirty(); }; } dirty(); },
+    setStyle(st) { mapStyle = TILES[st] ? st : 'osm'; mm.drawnOnce = false; tilesOk = true; tileFails = 0; loadThumb(); updateAttr(); dirty(); },
+    tilesOnline: () => tilesOk && tileLoads > 0,
     getStyle: () => mapStyle,
     setPickHandler(fn) { pickHandler = fn; updateCursor(); },
     setRoadOpts(o) { Object.assign(roadOpts, o); dirty(); }, getRoadOpts: () => ({ ...roadOpts }),

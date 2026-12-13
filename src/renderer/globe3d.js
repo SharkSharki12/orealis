@@ -119,7 +119,7 @@ const GlobeTex = (() => {
   // reprojette la vue d'ensemble du calque politique (carte de type Mercator) vers l'équirectangulaire
   async function build(style, alpha = .72, W = 2048, H = 1024) {
     const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
-    const im = await base(style);
+    const im = await base(style === 'terrain' ? 'terrain' : 'osm');
     if (im) g.drawImage(im, 0, 0, W, H); else { g.fillStyle = '#aad4f4'; g.fillRect(0, 0, W, H); }
     const ov = MapView.overview('political'), ow = ov.width, oh = ov.height;
     const od = ov.getContext('2d').getImageData(0, 0, ow, oh).data;
@@ -127,12 +127,12 @@ const GlobeTex = (() => {
     const k = ow / WORLD_W;
     for (let y = 0; y < H; y++) {
       const lat = 90 - (y + .5) / H * 180;
-      const yA = yOfLat(lat, 'am') * k, yE = yOfLat(lat, 'eur') * k;
+      const my = Math.floor(yOfLat(lat) * k);
+      if (lat > 85 || my < 0 || my >= oh) continue;
       for (let x = 0; x < W; x++) {
-        const lon = (x + .5) / W * 360 - 180, am = lon < -25;
-        const mx = Math.floor(xOfLon(lon, am ? 'am' : 'eur') * k), my = Math.floor(am ? yA : yE);
-        if (mx < 0 || my < 0 || mx >= ow || my >= oh) continue;
-        if (!am && mx < PROJ.splitX * k) continue;
+        const lon = (x + .5) / W * 360 - 180;
+        const mx = Math.floor(xOfLon(lon) * k);
+        if (mx < 0 || mx >= ow) continue;
         const j = (my * ow + mx) * 4, a = od[j + 3] / 255 * alpha; if (a < .02) continue;
         const i = (y * W + x) * 4;
         d[i] = d[i] * (1 - a) + od[j] * a; d[i + 1] = d[i + 1] * (1 - a) + od[j + 1] * a; d[i + 2] = d[i + 2] * (1 - a) + od[j + 2] * a;

@@ -1,5 +1,5 @@
 // Le Monde d'Orealis — processus principal (fenêtre, carte embarquée, mises à jour GitHub)
-const { app, BrowserWindow, ipcMain, Menu, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, shell, safeStorage, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 let autoUpdater = null;
@@ -8,8 +8,17 @@ try { autoUpdater = require('electron-updater').autoUpdater; } catch { /* mode d
 const MAP_DIR = app.isPackaged ? path.join(process.resourcesPath, 'map') : path.join(__dirname, '..', 'map');
 let win;
 
+// tuiles officielles : on s'identifie comme le demandent les règles d'OpenStreetMap / OpenTopoMap / CARTO
+function tileHeaders() {
+  const ua = `MondeOrealis/${app.getVersion()} (+https://github.com/SharkSharki12/orealis)`;
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['https://tile.openstreetmap.org/*', 'https://*.tile.opentopomap.org/*', 'https://*.basemaps.cartocdn.com/*'] }, (d, cb) => {
+    d.requestHeaders['User-Agent'] = ua; d.requestHeaders['Referer'] = 'https://github.com/SharkSharki12/orealis'; cb({ requestHeaders: d.requestHeaders });
+  });
+}
+
 function createWindow() {
   Menu.setApplicationMenu(null);
+  tileHeaders();
   win = new BrowserWindow({
     width: 1500, height: 920, minWidth: 1100, minHeight: 700,
     backgroundColor: '#060b18', title: "Le Monde d'Orealis",
